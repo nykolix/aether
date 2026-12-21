@@ -1,0 +1,672 @@
+#include "common.hpp"
+#include "dashboard.hpp"
+#include "disguise.hpp"
+#include "inject.hpp"
+#include "log.hpp"
+#include "lua_host.hpp"
+#include "markers.hpp"
+#include "process.hpp"
+#include "profile.hpp"
+#include "reexec.hpp"
+#include "roblox.hpp"
+#include "scan.hpp"
+#include "scrub.hpp"
+#include "self_check.hpp"
+#include "stealth.hpp"
+#include "tree.hpp"
+
+#include <cwchar>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+namespace {
+
+struct Options {
+    std::wstring process_name = L"RobloxPlayerBeta.exe";
+    std::vector<std::wstring> scripts;
+    std::string offsets_override;
+    std::string scan_pattern;
+    std::wstring profile = aether::kDefaultProfile;
+    std::wstring log_path;
+    std::wstring hub_dir;
+    std::string stealth_profile = "balanced";
+    std::wstring driver_path;
+    std::uint32_t wait_seconds = 120;
+    bool dump = false;
+    bool stealth = false;
+    bool discover = false;
+    bool save = false;
+    bool inject = false;
+    bool watch = false;
+    std::optional<std::uint32_t> decoys;
+    std::uint32_t rate = 0;
+};
+
+void print_usage() {
+    std::printf(
+        "aether - external, read-only Roblox script runner\n"
+        "\n"
+        "usage: aether [options]\n"
+        "\n"
+        "  --exe <name>       process to attach to (default RobloxPlayerBeta.exe)\n"
+        "  --script <path>    Lua file to run; may be given more than once\n"
+        "  --hub <dir>        run every .lua file in this folder at startup, in name\n"
+        "                     order; a missing or unreadable folder is logged and skipped\n"
+        "  --offsets <spec>   client offsets, e.g.\n"
+        "                     name=0x48,parent=0x50,children=0x58,class=0x18,datamodel=0x2F1A4C0\n"
+        "  --profile <path>   offsets profile file (default aether.offsets); loaded before\n"
+        "                     the signature scan, --offsets overrides it\n"
+        "  --scan <pattern>   find an AOB pattern in the client and print its hits\n"
+        "  --discover         scan the module with the AOB offset signatures, print\n"
+        "                     what matched and the offsets found, and exit\n"
+        "  --save              with --discover: write the offsets to the profile file\n"
+        "  --dump             list the direct children of game (the services) and exit\n"
+        "  --decoys <n>       decoy reads per real read (overrides the stealth profile;\n"
+        "                     0 disables them)\n"
+        "  --rate <n>         cap read syscalls at n per second, sleeping briefly when\n"
+        "                     the cap would be crossed (0 = no cap)\n"
+        "  --driver <path>    small kernel helper driver (.sys): loaded on demand with\n"
+        "                     NtLoadDriver, opens the client inside the kernel and reads\n"
+        "                     through it (no process handle in Aether's handle table),\n"
+        "                     and stopped on exit; when it cannot be loaded or refuses,\n"
+        "                     reads fall back to the user-mode handle\n"
+        "  --stealth-profile <name>  stealth preset: quiet, balanced (default) or paranoid;\n"
+        "                     sets decoys, pauses, burst caps, guard pause cap and the\n"
+        "                     latency back-off factor together\n"
+        "  --inject           inject only if the pre-injection check finds nothing that\n"
+        "                     would make it detectable (guard, guard pages, guard driver);\n"
+        "                     otherwise stay external, read-only, and log why\n"
+        "  --stealth           print a stealth read session report (handle rights, opens\n"
+        "                     and closes, syscalls, chunk sizes, timing; confirms no\n"
+        "                     writes or page protection changes) when the run ends;\n"
+        "                     alone, probe the game, print the report and exit\n"
+        "  --log <path>       also append every log line and script print to this file,\n"
+        "                     timestamped and flushed per line\n"
+        "  --watch            re-run a --script file when it changes on disk (its\n"
+        "                     modification time or size changes), in the same Lua host\n"
+        "  --wait <seconds>   how long to wait for the game process (default 120)\n"
+        "  --help             this text\n"
+        "\n"
+        "Without --script, Lua is read from stdin, one chunk per line\n"
+        "(with --stealth alone, the loader probes the game, prints the report and exits).\n");
+}
+
+bool load_text_file(const std::wstring& path, std::string& out) {
+    std::ifstream stream(std::filesystem::path(path), std::ios::binary);
+    if (!stream) return false;
+    out.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// --hub: the .lua files in a folder, in name order. Returns false when the
+// folder is missing or cannot be read.
+bool hub_scripts(const std::wstring& directory, std::vector<std::wstring>& out) {
+    out.clear();
+    if (directory.empty()) return false;
+    const std::filesystem::path folder(directory);
+    std::error_code error;
+    if (!std::filesystem::is_directory(folder, error) || error) return false;
+
+    std::vector<std::pair<std::wstring, std::wstring>> files;  // name, full path
+    std::filesystem::directory_iterator iterator(folder, error);
+    if (error) return false;
+    for (const std::filesystem::directory_iterator end; iterator != end;
+         iterator.increment(error)) {
+        if (error) return false;
+        std::error_code entry_error;
+        if (!iterator->is_regular_file(entry_error) || entry_error) continue;
+        const std::filesystem::path& path = iterator->path();
+        if (path.extension() != L".lua") continue;
+        files.emplace_back(path.filename().wstring(), path.wstring());
+    }
+    if (error) return false;
+
+    std::sort(files.begin(), files.end(),
+              [](const std::pair<std::wstring, std::wstring>& a,
+                 const std::pair<std::wstring, std::wstring>& b) { return a.first < b.first; });
+    out.reserve(files.size());
+    for (const auto& file : files) out.push_back(file.second);
+    return true;
+}
+
+void dump_tree(const aether::Game& game) {
+    std::vector<std::uintptr_t> services;
+    game.children_of(game.data_model(), services);
+    LOG_INFO("game has %zu direct children", services.size());
+    for (const std::uintptr_t service : services) {
+        std::string name;
+        std::string class_name;
+        game.name_of(service, name);
+        game.class_of(service, class_name);
+        std::printf("  %-24s %s\n", name.c_str(), class_name.c_str());
+    }
+    std::fflush(stdout);
+}
+
+aether::DashboardInfo dashboard_info(const aether::Process& process, const std::string& version) {
+    aether::DashboardInfo info;
+    info.pid = process.pid();
+    info.version = version;
+    info.offsets_source = std::string(process.offsets_source());
+    info.injection_state = std::string(process.injection_state());
+    info.injected = process.injected();
+    const auto& stats = process.stats();
+    info.syscalls = stats.syscalls;
+    info.reads = stats.read_syscalls;
+    info.decoys = stats.decoys;
+    info.bursts = stats.bursts;
+    info.opens = stats.opens;
+    info.failed_reads = stats.failed_reads;
+    return info;
+}
+
+// The modification time and size of a --script file, for --watch.
+struct WatchStamp {
+    std::filesystem::file_time_type time{};
+    std::uintmax_t size = 0;
+    bool valid = false;
+};
+
+WatchStamp file_stamp(const std::wstring& path) {
+    WatchStamp stamp;
+    std::error_code error;
+    const std::filesystem::path file(path);
+    stamp.time = std::filesystem::last_write_time(file, error);
+    if (error) return {};
+    stamp.size = std::filesystem::file_size(file, error);
+    if (error) return {};
+    stamp.valid = true;
+    return stamp;
+}
+
+// --watch: re-runs a --script file whose modification time or size changed on
+// disk, in the same Lua host. Returns how many files were re-run.
+int poll_script_changes(aether::LuaHost& host, const std::vector<std::wstring>& paths,
+                        std::vector<WatchStamp>& stamps) {
+    // Look at the files at most every 200 ms.
+    static std::chrono::steady_clock::time_point last_check{};
+    const auto now = std::chrono::steady_clock::now();
+    if (last_check != std::chrono::steady_clock::time_point{} &&
+        now - last_check < std::chrono::milliseconds(200)) {
+        return 0;
+    }
+    last_check = now;
+
+    int reloaded = 0;
+    for (std::size_t i = 0; i < paths.size() && i < stamps.size(); ++i) {
+        const WatchStamp stamp = file_stamp(paths[i]);
+        if (!stamp.valid) continue;
+        if (stamps[i].valid && stamp.time == stamps[i].time && stamp.size == stamps[i].size) {
+            continue;
+        }
+        stamps[i] = stamp;
+        std::string source;
+        if (!load_text_file(paths[i], source)) {
+            LOG_ERR("watch: could not read %ls", paths[i].c_str());
+            continue;
+        }
+        const std::string name = aether::wide_to_utf8(paths[i]);
+        LOG_INFO("watch: %s changed; running it again", name.c_str());
+        std::string run_error;
+        if (!host.execute(name, source, run_error)) {
+            LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
+        }
+        ++reloaded;
+    }
+    return reloaded;
+}
+
+// One key's edge: true on the poll where it went from up to down.
+struct KeyState {
+    bool down = false;
+};
+
+bool key_pressed(int key, KeyState& state) {
+    const bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
+    const bool pressed = down && !state.down;
+    state.down = down;
+    return pressed;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring_view arg = argv[i];
+        auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : std::wstring(); };
+        if (arg == L"--help" || arg == L"-h") {
+            print_usage();
+            return 0;
+        } else if (arg == L"--exe") {
+            options.process_name = next();
+        } else if (arg == L"--script") {
+            options.scripts.push_back(next());
+        } else if (arg == L"--offsets") {
+            options.offsets_override = aether::wide_to_utf8(next());
+        } else if (arg == L"--scan") {
+            options.scan_pattern = aether::wide_to_utf8(next());
+        } else if (arg == L"--wait") {
+            options.wait_seconds = static_cast<std::uint32_t>(std::wcstoul(next().c_str(), nullptr, 10));
+        } else if (arg == L"--dump") {
+            options.dump = true;
+        } else if (arg == L"--stealth") {
+            options.stealth = true;
+        } else if (arg == L"--decoys") {
+            options.decoys = static_cast<std::uint32_t>(std::wcstoul(next().c_str(), nullptr, 10));
+        } else if (arg == L"--rate") {
+            options.rate = static_cast<std::uint32_t>(std::wcstoul(next().c_str(), nullptr, 10));
+        } else if (arg == L"--driver") {
+            options.driver_path = next();
+        } else if (arg == L"--stealth-profile") {
+            options.stealth_profile = aether::wide_to_utf8(next());
+        } else if (arg == L"--discover") {
+            options.discover = true;
+        } else if (arg == L"--save") {
+            options.save = true;
+        } else if (arg == L"--profile") {
+            options.profile = next();
+        } else if (arg == L"--log") {
+            options.log_path = next();
+        } else if (arg == L"--hub") {
+            options.hub_dir = next();
+        } else if (arg == L"--watch") {
+            options.watch = true;
+        } else if (arg == L"--inject") {
+            options.inject = true;
+        } else {
+            LOG_ERR("unknown option %ls (try --help)", argv[i]);
+            return 2;
+        }
+    }
+
+    // Scrub the loader's own telltale strings in its image with a runtime XOR.
+    aether::scrub_image();
+
+    if (!options.log_path.empty() && !aether::open_log_file(options.log_path)) {
+        LOG_WARN("log: could not open %ls; logging to the console only", options.log_path.c_str());
+    }
+
+    aether::stealth::init();
+
+    // Run from a neutral-named copy when this executable's file name says
+    // "aether" or "executor": the copy is started with the same arguments and
+    // this process logs the switch and exits; when the copy fails, the run goes
+    // on from the original file.
+    std::string reexec_report;
+    if (aether::reexec_neutral(reexec_report)) {
+        LOG_INFO("reexec: %s", reexec_report.c_str());
+        aether::close_log_file();
+        return 0;
+    }
+    if (!reexec_report.empty()) {
+        LOG_WARN("reexec: %s", reexec_report.c_str());
+    }
+
+    LOG_INFO("aether 0.1 - external, read-only Roblox script runner");
+
+    // 1. Wait for the game and attach with the smallest useful access mask.
+    aether::Process process;
+    // The stealth preset tunes the decoys, pauses, burst caps, guard pause cap
+    // and the latency back-off factor together (balanced when not given).
+    aether::StealthProfile profile;
+    if (!aether::stealth_profile(options.stealth_profile, profile)) {
+        LOG_WARN("stealth profile: unknown name \"%s\"; using balanced",
+                 options.stealth_profile.c_str());
+    }
+    process.set_profile(profile);
+    if (options.decoys) process.set_decoys(*options.decoys);
+    // Cap how fast read syscalls go out (0 = no cap).
+    process.set_rate(options.rate);
+    // The kernel helper driver: when it loads, the driver opens the client in
+    // the kernel and reads through it (no process handle in Aether's pid).
+    process.set_driver(options.driver_path);
+    // Disguise the loader's process name and window title: the console and window
+    // titles and this process's own PEB image path and command line.
+    process.set_disguise(aether::apply_disguise());
+    // Self-check: what an anti-cheat-like scan of the loader itself would see.
+    aether::SelfCheck self_check;
+    aether::run_self_check(self_check);
+    process.set_self_check(aether::self_check_summary(self_check));
+    if (!self_check.known) {
+        LOG_WARN("self-check: %s", aether::self_check_summary(self_check).c_str());
+    }
+    aether::InjectedPayload payload;
+    aether::Dashboard dashboard;
+    auto finish = [&](int code) {
+        dashboard.close();  // back to the normal screen before the report
+        payload.remove();   // remove the payload before the loader exits
+        if (options.stealth) process.print_report();
+        return code;
+    };
+    LOG_INFO("waiting for %ls ...", options.process_name.c_str());
+    const ULONGLONG deadline =
+        GetTickCount64() + static_cast<ULONGLONG>(options.wait_seconds) * 1000ull;
+    bool reported = false;
+    while (!process.attach(options.process_name.c_str())) {
+        if (GetTickCount64() > deadline) {
+            LOG_ERR("%ls is not running (waited %u seconds)", options.process_name.c_str(),
+                    options.wait_seconds);
+            return finish(1);
+        }
+        if (!reported) {
+            LOG_INFO("still waiting; start the game and leave this window open");
+            reported = true;
+        }
+        Sleep(aether::stealth::random_between(200, 420));
+    }
+    LOG_INFO("attached to pid %u", process.pid());
+
+    // 2. Locate the main module and read the client version.
+    aether::Process::ModuleInfo module;
+    if (!process.module(options.process_name.c_str(), module)) {
+        LOG_ERR("could not find %ls in the target's loader list", options.process_name.c_str());
+        return finish(1);
+    }
+    const std::wstring image = process.image_path();
+    const std::string version = aether::file_version(image);
+    LOG_INFO("client version %s, module base 0x%llX (0x%zX bytes)", version.c_str(),
+             static_cast<unsigned long long>(module.base), module.size);
+
+    // 2a. Scan the client's module for anti-tamper markers, before any game read:
+    //     what was found goes in the --stealth report.
+    aether::MarkerScan markers;
+    aether::scan_markers(process, module.base, module.size, markers);
+    process.set_markers_report(aether::markers_summary(markers));
+    if (!markers.known) {
+        LOG_WARN("anti-tamper markers: %s", aether::markers_summary(markers).c_str());
+    }
+
+    // 2b. Injection gate: inject only when the check finds nothing detectable.
+    if (options.inject) {
+        aether::InjectCheck check;
+        aether::check_injection(process, check);
+        if (check.detectable()) {
+            LOG_WARN("injection skipped: %s (staying external, read-only)", check.verdict().c_str());
+            process.set_injection_state("check: " + check.verdict() +
+                                        " -> stayed external, no thread, no writes");
+        } else {
+            std::string payload_error;
+            if (payload.start(process, payload_error) && payload.ready()) {
+                LOG_INFO("injection: the Luau host payload is ready at 0x%llX (pid %u)",
+                         static_cast<unsigned long long>(payload.base()), process.pid());
+                char state[160];
+                std::snprintf(state, sizeof(state),
+                              "check: nothing found -> payload ran (Luau host ready at 0x%llX), "
+                              "removed before exit",
+                              static_cast<unsigned long long>(payload.base()));
+                process.set_injection_state(state, true);
+            } else {
+                LOG_ERR("injection failed: %s", payload_error.c_str());
+                payload.remove();
+                process.set_injection_state("check: nothing found -> payload failed: " +
+                                            payload_error);
+            }
+        }
+    } else {
+        process.set_injection_state("check not run (--inject not given); stayed external");
+    }
+
+    // 3. --scan: pattern-scan the module and print hits, then stop.
+    if (!options.scan_pattern.empty()) {
+        aether::Pattern pattern;
+        if (!aether::parse_pattern(options.scan_pattern, pattern)) {
+            LOG_ERR("could not parse pattern \"%s\"", options.scan_pattern.c_str());
+            return finish(2);
+        }
+        const auto hits = aether::find_pattern(process, module.base, module.size, pattern, 32);
+        for (const std::uintptr_t hit : hits) {
+            std::printf("  0x%llX  (rva 0x%llX)\n", static_cast<unsigned long long>(hit),
+                        static_cast<unsigned long long>(hit - module.base));
+        }
+        std::fflush(stdout);
+        LOG_INFO("%zu hit(s)", hits.size());
+        return finish(0);
+    }
+
+    // 3b. --discover: signature-scan the module for the offsets and print them.
+    if (options.discover) {
+        aether::Discovery discovery;
+        aether::discover_offsets(process, module.base, module.size, discovery);
+        aether::print_discovery(discovery, module.base);
+        process.set_offsets_source("signatures (" + std::to_string(discovery.matched) + "/" +
+                                    std::to_string(discovery.fields.size()) + " matched)");
+        if (options.save) {
+            if (aether::save_profile(options.profile, discovery.offsets, version)) {
+                LOG_INFO("profile: saved the offsets for client %s to %ls", version.c_str(),
+                         options.profile.c_str());
+            } else {
+                LOG_WARN("profile: no complete match, nothing was saved to %ls",
+                         options.profile.c_str());
+            }
+        }
+        return finish(0);
+    }
+
+    // 4. Offsets: --offsets, else the profile, else the signature scan, else the
+    // version table.
+    aether::Offsets offsets;
+    if (!options.offsets_override.empty()) {
+        if (!aether::parse_offsets(options.offsets_override, offsets)) {
+            LOG_ERR("could not parse --offsets (expected all of name, parent, children, class, datamodel)");
+            return finish(2);
+        }
+        process.set_offsets_source("--offsets");
+    } else if (std::string profile_version; aether::load_profile(options.profile, offsets,
+                                                                 profile_version)) {
+        // The profile is tied to the client version it was saved for: a profile
+        // from another version still loads, with a warning and a note in the
+        // report.
+        const std::string path = aether::wide_to_utf8(options.profile);
+        if (!version.empty() && profile_version == version) {
+            process.set_offsets_source("the profile (" + path + ", client " + version +
+                                        " matched)");
+        } else if (profile_version.empty()) {
+            LOG_WARN("profile: %s has no client version; the offsets may be from another "
+                     "version (this client is %s)", path.c_str(), version.c_str());
+            process.set_offsets_source("the profile (" + path + ", no client version: did not "
+                                        "match " + version + ")");
+        } else {
+            LOG_WARN("profile: the offsets in %s were saved for client %s; this client is %s, "
+                     "continuing with the profile (--discover --save replaces it)",
+                     path.c_str(), profile_version.c_str(), version.c_str());
+            process.set_offsets_source("the profile (" + path + ", saved for " +
+                                        profile_version + ", client is " + version +
+                                        ": did not match)");
+        }
+    } else {
+        aether::Discovery discovery;
+        const bool discovered =
+            aether::discover_offsets(process, module.base, module.size, discovery);
+        if (discovered && discovery.offsets.complete()) {
+            offsets = discovery.offsets;
+            process.set_offsets_source("signatures (" + std::to_string(discovery.matched) + "/" +
+                                        std::to_string(discovery.fields.size()) + " matched)");
+        } else if (aether::offsets_for_version(version, offsets)) {
+            process.set_offsets_source("the version table");
+        } else {
+            LOG_ERR("no offsets are known for client %s (no signature matched)", version.c_str());
+            LOG_INFO("pass --offsets name=0x..,parent=0x..,children=0x..,class=0x..,datamodel=0x..");
+            LOG_INFO("or run --discover to see which signatures matched, then --discover --save");
+            return finish(2);
+        }
+    }
+
+    // 5. Read the DataModel and validate it.
+    aether::Game game;
+    std::string error;
+    if (!game.attach(process, module.base, offsets, error)) {
+        LOG_ERR("%s", error.c_str());
+        return finish(3);
+    }
+    LOG_INFO("DataModel 0x%llX", static_cast<unsigned long long>(game.data_model()));
+
+    if (options.dump) {
+        dump_tree(game);
+        return finish(0);
+    }
+
+    // No action asked with --stealth: the startup reads are the session.
+    if (options.stealth && options.scripts.empty()) {
+        return finish(0);
+    }
+
+    // 6. Start the Lua host and run scripts.
+    aether::LuaHost host(game);
+    if (!host.raw()) {
+        LOG_ERR("could not create a Lua state");
+        return finish(4);
+    }
+
+    // 6b. The live dashboard: full screen while the loader runs. Scripts are
+    //     started on it; Esc closes it back to the prompt.
+    const bool dashboard_open = dashboard.open();
+    if (dashboard_open) {
+        dashboard.draw(dashboard_info(process, version), aether::output_history());
+    }
+
+    // --watch: remember each --script file's time and size so a change on disk
+    // can be seen while the loader runs.
+    std::vector<WatchStamp> stamps(options.scripts.size());
+    for (std::size_t i = 0; i < options.scripts.size(); ++i) {
+        stamps[i] = file_stamp(options.scripts[i]);
+    }
+
+    // --hub: run every .lua file in the folder first, in name order, each as its
+    // own chunk.
+    if (!options.hub_dir.empty()) {
+        std::vector<std::wstring> hub;
+        if (!hub_scripts(options.hub_dir, hub)) {
+            LOG_WARN("hub: could not read the folder %ls; skipped", options.hub_dir.c_str());
+        } else {
+            LOG_INFO("hub: %zu script(s) from %ls", hub.size(), options.hub_dir.c_str());
+            for (const std::wstring& path : hub) {
+                std::string source;
+                if (!load_text_file(path, source)) {
+                    LOG_ERR("hub: could not read %ls", path.c_str());
+                    continue;
+                }
+                const std::string name = aether::wide_to_utf8(path);
+                std::string run_error;
+                if (!host.execute(name, source, run_error)) {
+                    LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
+                }
+            }
+        }
+    }
+
+    for (const std::wstring& path : options.scripts) {
+        std::string source;
+        if (!load_text_file(path, source)) {
+            LOG_ERR("could not read %ls", path.c_str());
+            continue;
+        }
+        const std::string name = aether::wide_to_utf8(path);
+        std::string run_error;
+        if (!host.execute(name, source, run_error)) {
+            LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
+        }
+    }
+
+    if (dashboard_open) {
+        aether::InstanceTree tree;
+        bool tree_screen = false;
+        bool tree_ready = false;
+        KeyState key_escape, key_tab, key_up, key_down, key_left, key_right, key_enter;
+        int frame = 0;
+        bool redraw = true;
+        while (true) {
+            host.pump();
+            process.tick();  // close the read handle once its burst goes idle
+            if (options.watch) poll_script_changes(host, options.scripts, stamps);
+
+            // Esc closes the dashboard (from either screen).
+            if (key_pressed(VK_ESCAPE, key_escape)) break;
+
+            if (tree_screen) {
+                // The instance tree browser: arrows walk the tree, Enter expands
+                // or collapses, Tab returns to the dashboard.
+                bool changed = false;
+                if (key_pressed(VK_UP, key_up)) {
+                    tree.move_up();
+                    changed = true;
+                }
+                if (key_pressed(VK_DOWN, key_down)) {
+                    tree.move_down();
+                    changed = true;
+                }
+                if (key_pressed(VK_LEFT, key_left)) {
+                    tree.collapse();
+                    changed = true;
+                }
+                if (key_pressed(VK_RIGHT, key_right)) {
+                    tree.expand(game);
+                    changed = true;
+                }
+                if (key_pressed(VK_RETURN, key_enter)) {
+                    tree.toggle(game);
+                    changed = true;
+                }
+                if (changed) tree.read_details(game);
+                if (key_pressed(VK_TAB, key_tab)) {
+                    tree_screen = false;
+                    redraw = true;
+                }
+                if (changed || redraw || frame % 6 == 0) {
+                    dashboard.draw_tree(tree);
+                    redraw = false;
+                }
+            } else {
+                if (key_pressed(VK_TAB, key_tab)) {
+                    if (!tree_ready) {
+                        tree.reset(game);
+                        tree_ready = true;
+                    }
+                    tree_screen = true;
+                    redraw = true;
+                }
+                if (redraw || frame % 6 == 0) {
+                    dashboard.draw(dashboard_info(process, version), aether::output_history());
+                    redraw = false;
+                }
+            }
+            ++frame;
+            Sleep(16);
+        }
+        dashboard.close();
+        LOG_INFO("dashboard closed; back to the prompt");
+    }
+
+    if (options.scripts.empty()) {
+        LOG_INFO("no --script given; reading Lua from stdin, one chunk per line (empty line quits)");
+        std::string line;
+        while (true) {
+            if (options.watch) poll_script_changes(host, options.scripts, stamps);
+            std::printf("> ");
+            std::fflush(stdout);
+            if (!std::getline(std::cin, line)) break;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) break;
+            std::string run_error;
+            if (!host.execute("stdin", line, run_error)) {
+                LOG_ERR("%s", run_error.c_str());
+            }
+            host.pump();
+            process.settle();  // end this line's read burst and close its handle
+        }
+    }
+
+    // 7. Keep the host running while scripts have work (task.wait, task.delay ...).
+    while (!host.idle()) {
+        host.pump();
+        process.tick();  // close the read handle once its burst goes idle
+        if (options.watch) poll_script_changes(host, options.scripts, stamps);
+        if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) break;
+        Sleep(4);
+    }
+
+    LOG_INFO("done");
+    return finish(0);
+}

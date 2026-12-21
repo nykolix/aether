@@ -1,0 +1,220 @@
+#pragma once
+
+#include "common.hpp"
+#include "driver.hpp"
+#include "guard_watch.hpp"
+
+namespace aether {
+
+// A memory region as NtQueryVirtualMemory(MemoryBasicInformation) reports it.
+// A region is readable when it is committed and neither guard nor no-access.
+struct Region {
+    std::uintptr_t base = 0;
+    std::size_t size = 0;
+    bool readable = false;
+    std::uint32_t state = 0;    // MEM_COMMIT / MEM_RESERVE / MEM_FREE
+    std::uint32_t protect = 0;  // PAGE_* flags
+};
+
+// A stealth preset: the settings tuned together. The --stealth-profile flag
+// picks quiet, balanced (the default) or paranoid.
+struct StealthProfile {
+    std::string name = "balanced";
+    std::uint32_t decoys = 1;                   // decoy reads per real read
+    std::uint32_t pause_min_ms = 0;             // jittered pause between chunks
+    std::uint32_t pause_max_ms = 2;
+    std::size_t burst_min_bytes = 256u * 1024u;  // burst caps
+    std::size_t burst_max_bytes = 1024u * 1024u;
+    std::uint32_t guard_pause_max_ms = 500;     // cap on a guard pause
+    double backoff_factor = 2.0;                // latency back-off factor
+};
+
+// Looks a preset up by name: "quiet", "balanced" or "paranoid". Returns false
+// for an unknown name and still fills `out` with balanced.
+bool stealth_profile(std::string_view name, StealthProfile& out);
+
+// A read-only session with another process. The handle is opened only for a
+// burst of reads, with the smallest rights that work (PROCESS_VM_READ plus the
+// limited query right: nothing that allows writing or creating threads), closed
+// when the burst goes idle, and every read is split into randomly sized chunks
+// with jittered pauses between the system calls.
+class StealthSession {
+public:
+    struct Stats {
+        bool query_escalated = false;  // PEB lookup needed PROCESS_QUERY_INFORMATION
+        std::uint64_t opens = 0;
+        std::uint64_t closes = 0;
+        std::uint64_t bursts_limited_mask = 0;  // bursts opened with PROCESS_QUERY_LIMITED_INFORMATION
+        std::uint64_t bursts_query_mask = 0;    // bursts opened with PROCESS_QUERY_INFORMATION
+        std::uint64_t syscalls = 0;  // every direct system call issued
+        std::uint64_t read_syscalls = 0;
+        std::uint64_t query_syscalls = 0;
+        std::uint64_t virtual_queries = 0;  // NtQueryVirtualMemory calls
+        std::uint64_t regions = 0;
+        std::uint64_t regions_unreadable = 0;
+        std::uint64_t failed_reads = 0;  // read syscalls that returned an error
+        std::uint64_t guard_pauses = 0;  // reads skipped while the guard's check ran
+        double guard_pause_total_ms = 0.0;
+        std::uint64_t backoffs = 0;          // latency back-offs
+        double backoff_trigger_ms = 0.0;     // the latency that triggered the last one
+        std::uint64_t trims = 0;             // working set trims between bursts
+        std::uint64_t trim_before_bytes = 0;  // working set before the last trim
+        std::uint64_t trim_after_bytes = 0;   // working set after the last trim
+        std::uint64_t decoys = 0;        // decoy read syscalls
+        std::uint64_t decoy_bytes = 0;
+        std::uint64_t decoy_recollects = 0;  // decoy pool recollections
+        std::uint64_t bursts = 0;        // bursts that read something
+        std::uint64_t bursts_capped = 0;  // bursts ended by the size cap
+        std::uint64_t bursts_backward = 0;  // bursts that read from the end toward the start
+        std::uint64_t driver_reads = 0;    // reads served by the kernel helper driver
+        std::uint64_t driver_queries = 0;  // region queries served by the driver
+        std::uint64_t rate_throttles = 0;  // read syscalls held back by the rate cap
+        double rate_sleep_ms = 0.0;         // total sleep spent under the rate cap
+        std::size_t burst_bytes_min = 0;
+        std::size_t burst_bytes_max = 0;
+        std::uint64_t burst_bytes_total = 0;
+        std::size_t chunk_min = 0;
+        std::size_t chunk_max = 0;
+        double syscall_min_ms = 0.0;
+        double syscall_max_ms = 0.0;
+        double syscall_total_ms = 0.0;
+        double pause_min_ms = 0.0;
+        double pause_max_ms = 0.0;
+        std::uint64_t pauses = 0;
+        std::uint64_t writes = 0;              // the session only reads: always 0
+        std::uint64_t protection_changes = 0;  // the session never changes protections: always 0
+    };
+
+    StealthSession() = default;
+    ~StealthSession();
+    StealthSession(const StealthSession&) = delete;
+    StealthSession& operator=(const StealthSession&) = delete;
+
+    // Starts a session with this pid and opens the first burst with the smallest
+    // rights.
+    bool attach(std::uint32_t pid);
+    void detach();
+
+    bool valid() const { return pid_ != 0; }
+    std::uint32_t pid() const { return pid_; }
+    bool handle_open() const { return handle_ != nullptr; }
+
+    // Decoy reads issued after each real read (default 1; 0 disables them).
+    void set_decoys(std::uint32_t per_read);
+    // The kernel helper driver (--driver <path>): when it can be loaded and
+    // opens the client, reads and region queries go through it and no process
+    // handle to the client sits in Aether's handle table; otherwise the session
+    // falls back to the user-mode handle.
+    void set_driver(const std::wstring& driver_path);
+    // Caps read syscalls at this many per second (0 = no cap): a read that
+    // would cross the cap sleeps briefly until the window rolls over.
+    void set_rate(std::uint32_t per_second);
+    // Applies a stealth preset: decoy count, pauses, burst caps, guard pause cap
+    // and the latency back-off factor together.
+    void set_profile(const StealthProfile& profile);
+    // Where the offsets came from ("signatures (n/m matched)", "the version
+    // table" or "--offsets"); the report shows it.
+    void set_offsets_source(std::string_view source);
+    // The injection gate's outcome; the report shows it.
+    void set_injection_state(std::string_view state, bool injected = false);
+    // The disguise the loader runs under; the report shows it.
+    void set_disguise(std::string_view disguise);
+    // The anti-tamper marker scan's summary; the report shows it.
+    void set_markers_report(std::string_view report);
+    // The self-check's summary; the report shows it.
+    void set_self_check(std::string_view report);
+
+    // Reads memory. Every region the range touches is queried first: a free,
+    // reserved, guard or no-access region makes the read fail before any read
+    // syscall is issued.
+    bool read(std::uintptr_t address, void* buffer, std::size_t size);
+    // Queries the memory region that holds `address` (NtQueryVirtualMemory,
+    // MemoryBasicInformation).
+    bool query_region(std::uintptr_t address, Region& out);
+
+    // Watches the client's guard activity (guard threads that start outside
+    // `modules`, and the guard driver): reads are skipped while the guard is
+    // running its check, with a cap on the pause.
+    void watch_guard(const std::vector<GuardWatch::Module>& modules);
+    // PROCESS_BASIC_INFORMATION.PebBaseAddress.
+    bool query_basic_information(std::uintptr_t& peb_base);
+    // Full path of the target's image, read from the target's PEB
+    // (PEB.ProcessParameters.ImagePathName).
+    bool image_path(std::wstring& out);
+
+    // Closes the handle once the current burst has been idle for its random gap.
+    void tick();
+    // Waits out the current burst's idle gap and closes the handle.
+    void settle();
+    void end_burst();
+
+    const Stats& stats() const { return stats_; }
+    // Whether the current burst reads ranges from their end toward their start
+    // (picked at random when the burst opens).
+    bool burst_is_backward() const { return backward_; }
+    std::string_view offsets_source() const { return offsets_source_; }
+    std::string_view injection_state() const { return injection_state_; }
+    bool injected() const { return injected_; }
+
+    // Ends the current burst and prints what the session did.
+    void print_report();
+
+private:
+    struct DecoyRegion {
+        std::uintptr_t base = 0;
+        std::size_t size = 0;
+    };
+
+    bool prepare();
+    bool open_burst();
+    void close_burst(bool capped = false);
+    bool idle_expired() const;
+    bool decoy_read();
+    void collect_decoy_regions();
+    void recollect_decoy_regions();
+    void wait_for_guard();
+    void wait_for_rate();
+    void trim_working_set();
+
+    HANDLE handle_ = nullptr;
+    std::uint32_t pid_ = 0;
+    std::uint32_t mask_ = 0;
+    Stats stats_{};
+    GuardWatch guard_;
+    double last_activity_ms_ = 0.0;
+    double burst_idle_ms_ = 0.0;
+    bool escalated_ = false;
+    std::uint32_t decoys_per_read_ = 1;
+    std::string profile_name_ = "balanced";
+    std::uint32_t pause_min_ms_ = 0;
+    std::uint32_t pause_max_ms_ = 2;
+    std::size_t burst_min_bytes_ = 256u * 1024u;
+    std::size_t burst_max_bytes_ = 1024u * 1024u;
+    std::uint32_t guard_pause_max_ms_ = 500;
+    double backoff_factor_ = 2.0;
+    std::string offsets_source_;
+    std::string injection_state_;
+    std::string disguise_;
+    std::string markers_report_;
+    std::string self_check_;
+    bool injected_ = false;
+    std::vector<DecoyRegion> decoy_regions_;
+    bool decoy_regions_ready_ = false;
+    double next_decoy_recollect_ms_ = 0.0;
+    std::size_t burst_cap_ = 0;
+    std::size_t burst_bytes_ = 0;
+    bool burst_open_ = false;  // a burst is active (with or without a user-mode handle)
+    bool backward_ = false;  // this burst reads ranges from the end toward the start
+    std::wstring driver_path_;
+    KernelHelper driver_;
+    bool driver_active_ = false;  // the driver holds the client; no process handle is opened
+    std::string driver_fallback_;  // why the driver could not be used (--driver given)
+    std::uint32_t rate_per_second_ = 0;  // read syscall cap per second (0 = no cap)
+    double rate_window_start_ms_ = 0.0;
+    std::uint32_t rate_window_reads_ = 0;
+    double norm_ms_ = 0.0;           // recent norm of the read syscall latency
+    bool backoff_ = false;
+    double backoff_until_ms_ = 0.0;
+};
+
+}  // namespace aether
