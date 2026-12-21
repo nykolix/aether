@@ -20,4 +20,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: aether-windows-x64
-          path: build/Release/aether.exe
+          path: |
+            build/Release/aether.exe
+            build/Release/aether-cli.exe

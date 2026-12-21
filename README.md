@@ -407,6 +407,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     a place, 128 MiB of file, 64 MiB of heap), so what was already out of its
     reach then is still out of it. A re-check that cannot run is reported as
     unknown, not as clear.
+26. **The window app is a thin wrapper.** `aether.exe` (the window app) has no
+    console and no command-line flags: it wraps the same read-only session,
+    offsets, Lua host and API, and its output box shows the same log lines the
+    console version prints. It attaches read-only when Run script is first
+    clicked and keeps that attachment until the window closes; it does not
+    inject, run the dashboard or the tree browser, or use the `--flags` (use
+    `aether-cli.exe` for those). It writes no log file unless a previous
+    `aether.offsets` exists, leaves the temp copies and the driver alone, and
+    the script it runs is bounded to 30 seconds of `task.wait` tasks. It is the
+    same never-run-against-a-live-client code as the console version.
 
 ## Build
 
@@ -416,16 +426,35 @@ clone Luau.
 ```
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
-build\Release\aether.exe --help
+build\Release\aether.exe
+build\Release\aether-cli.exe --help
 ```
 
 There is no Windows toolchain in this chat, so the build is done by GitHub
 Actions: `.github/workflows/windows.yml` runs the two commands above and uploads
-`aether.exe` as the artifact `aether-windows-x64`. Push the project, open the
+`aether.exe` (the window app) and `aether-cli.exe` (the console version) as the
+artifact `aether-windows-x64`. Push the project, open the
 workflow run's page and download the artifact. If the build fails, the run's logs
 say why (a Luau API change is the most likely cause).
 
 ## Use
+
+`aether.exe` is the window app (no terminal): a window titled "Runtime Broker"
+with a status line, four buttons, a script box and an output box.
+
+- **Discover offsets** probes the client and runs the signature scan; what
+  matched is listed in the output box.
+- **Save offsets** writes the offsets found by Discover to `aether.offsets` next
+  to the app (with the client version).
+- **Run script** attaches read-only (or uses the saved profile, the signatures,
+  then the version table), starts the Lua host and runs what is in the script
+  box; `task.wait` tasks run for up to 30 seconds.
+- **Clear output** empties the output box.
+
+The window app has no `--flags`: for `--stealth`, `--dump`, `--scan`,
+`--inject`, `--driver`, `--rate`, `--decoys`, `--log`, `--watch`, `--hub` and
+the other flags, use the console version `aether-cli.exe` with the same flags
+(replace `aether.exe` with `aether-cli.exe` in the examples below):
 
 ```
 aether.exe                          wait for Roblox, then read Lua from stdin
@@ -612,7 +641,8 @@ and closed as soon as the burst has been idle for its random gap.
 
 ```
 src/
-  main.cpp       argument parsing, wait-for-game, orchestration, REPL
+  main.cpp       console version: argument parsing, wait-for-game, orchestration, REPL
+  app_main.cpp   window app: Win32 window, buttons, script box, output box
   syscall.*      PEB / ntdll walk, export lookup, direct syscalls
   process.*      PEB loader list, module, version
   session.*      stealth read session: burst handles, jittered chunked reads, page checks

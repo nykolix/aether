@@ -23,8 +23,9 @@ FetchContent_Declare(luau
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(luau)
 
-add_executable(aether
-  src/main.cpp
+# Everything but the two entry points: shared by the window app (aether.exe)
+# and the console version (aether-cli.exe).
+add_library(aether_core STATIC
   src/syscall.cpp
   src/process.cpp
   src/scan.cpp
@@ -47,6 +48,16 @@ add_executable(aether
   src/http.cpp
   src/stealth.cpp)
 
-target_include_directories(aether PRIVATE src)
-target_link_libraries(aether PRIVATE Luau.VM Luau.Compiler winhttp version psapi advapi32)
+target_include_directories(aether_core PUBLIC src)
+target_link_libraries(aether_core PUBLIC Luau.VM Luau.Compiler winhttp version psapi advapi32)
+target_compile_options(aether_core PRIVATE /W4 /permissive- /utf-8)
+
+# The window app: no console window, Win32 controls only.
+add_executable(aether WIN32 src/app_main.cpp)
+target_link_libraries(aether PRIVATE aether_core user32 gdi32)
 target_compile_options(aether PRIVATE /W4 /permissive- /utf-8)
+
+# The console version, kept for the terminal dashboard and scripts from stdin.
+add_executable(aether-cli src/main.cpp)
+target_link_libraries(aether-cli PRIVATE aether_core)
+target_compile_options(aether-cli PRIVATE /W4 /permissive- /utf-8)
