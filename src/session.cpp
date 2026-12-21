@@ -691,6 +691,13 @@ void StealthSession::end_burst() {
 void StealthSession::print_report() {
     end_burst();
 
+    // Re-run the self-check now, when the report is printed and the run's reads
+    // are done: log lines, script prints and report strings have been added to
+    // the heap and to files since the startup check. A re-check that cannot run
+    // is reported as unknown, not clear.
+    SelfCheck recheck;
+    run_self_check(recheck);
+
     // What a handle-enumeration scan would see now that the burst's handle is
     // closed (between bursts).
     HandleCheck handles;
@@ -820,8 +827,9 @@ void StealthSession::print_report() {
                 markers_report_.empty() ? "unknown (not scanned)" : markers_report_.c_str());
     std::printf("  scrubbed strings     : %zu literals XORed in the loader's own image\n",
                 scrubbed_count());
-    std::printf("  self-check           : %s\n",
-                self_check_.empty() ? "unknown (not run)" : self_check_.c_str());
+    std::printf("  self-check           : at startup: %s; at the report: %s\n",
+                self_check_.empty() ? "unknown (not run)" : self_check_.c_str(),
+                self_check_summary(recheck).c_str());
     std::printf("  client handles       : %s (handle-enumeration scan view)\n",
                 handle_check_summary(handles).c_str());
     std::printf("  loader path          : 0 user-mode API calls (process list: "

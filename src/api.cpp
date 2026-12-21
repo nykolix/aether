@@ -290,7 +290,8 @@ int l_task_spawn(lua_State* L) {
     lua_pushvalue(L, 1);
     for (int i = 2; i <= top; ++i) lua_pushvalue(L, i);
     lua_xmove(L, co, top);  // the function and its arguments
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);  // pops the thread
+    const int ref = lua_ref(L, -1);  // pins the thread
+    lua_pop(L, 1);
     g_host->adopt(co, ref, 0.0);
     return 0;
 }
@@ -303,7 +304,8 @@ int l_task_delay(lua_State* L) {
     lua_pushvalue(L, 2);
     for (int i = 3; i <= top; ++i) lua_pushvalue(L, i);
     lua_xmove(L, co, top - 1);
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const int ref = lua_ref(L, -1);
+    lua_pop(L, 1);
     g_host->adopt(co, ref, seconds);
     return 0;
 }
@@ -444,30 +446,30 @@ void register_instance_type(lua_State* L) {
     luaL_newmetatable(L, kInstanceMeta);
 
     lua_createtable(L, 0, 12);
-    lua_pushcclosure(L, l_get_children, 0);
+    lua_pushcclosure(L, l_get_children, nullptr, 0);
     lua_setfield(L, -2, "GetChildren");
-    lua_pushcclosure(L, l_get_descendants, 0);
+    lua_pushcclosure(L, l_get_descendants, nullptr, 0);
     lua_setfield(L, -2, "GetDescendants");
-    lua_pushcclosure(L, l_find_first_child, 0);
+    lua_pushcclosure(L, l_find_first_child, nullptr, 0);
     lua_setfield(L, -2, "FindFirstChild");
-    lua_pushcclosure(L, l_wait_for_child, 0);
+    lua_pushcclosure(L, l_wait_for_child, nullptr, 0);
     lua_setfield(L, -2, "WaitForChild");
-    lua_pushcclosure(L, l_get_full_name, 0);
+    lua_pushcclosure(L, l_get_full_name, nullptr, 0);
     lua_setfield(L, -2, "GetFullName");
-    lua_pushcclosure(L, l_isa, 0);
+    lua_pushcclosure(L, l_isa, nullptr, 0);
     lua_setfield(L, -2, "IsA");
-    lua_pushcclosure(L, l_is_descendant_of, 0);
+    lua_pushcclosure(L, l_is_descendant_of, nullptr, 0);
     lua_setfield(L, -2, "IsDescendantOf");
-    lua_pushcclosure(L, l_get_service, 0);
+    lua_pushcclosure(L, l_get_service, nullptr, 0);
     lua_setfield(L, -2, "GetService");
-    lua_pushcclosure(L, l_http_get, 0);
+    lua_pushcclosure(L, l_http_get, nullptr, 0);
     lua_setfield(L, -2, "HttpGet");
 
-    lua_pushcclosure(L, l_instance_index, 1);  // upvalue: the methods table
+    lua_pushcclosure(L, l_instance_index, nullptr, 1);  // upvalue: the methods table
     lua_setfield(L, -2, "__index");
-    lua_pushcclosure(L, l_instance_tostring, 0);
+    lua_pushcclosure(L, l_instance_tostring, nullptr, 0);
     lua_setfield(L, -2, "__tostring");
-    lua_pushcclosure(L, l_instance_equal, 0);
+    lua_pushcclosure(L, l_instance_equal, nullptr, 0);
     lua_setfield(L, -2, "__eq");
 
     lua_pop(L, 1);
@@ -483,40 +485,40 @@ void register_api(LuaHost& host, const Game& game) {
 
     register_instance_type(L);
 
-    lua_pushcclosure(L, l_print, 0);
+    lua_pushcclosure(L, l_print, nullptr, 0);
     lua_setglobal(L, "print");
-    lua_pushcclosure(L, l_warn, 0);
+    lua_pushcclosure(L, l_warn, nullptr, 0);
     lua_setglobal(L, "warn");
-    lua_pushcclosure(L, l_typeof, 0);
+    lua_pushcclosure(L, l_typeof, nullptr, 0);
     lua_setglobal(L, "typeof");
-    lua_pushcclosure(L, l_tick, 0);
+    lua_pushcclosure(L, l_tick, nullptr, 0);
     lua_setglobal(L, "tick");
-    lua_pushcclosure(L, l_time, 0);
+    lua_pushcclosure(L, l_time, nullptr, 0);
     lua_setglobal(L, "time");
-    lua_pushcclosure(L, l_http_request, 0);
+    lua_pushcclosure(L, l_http_request, nullptr, 0);
     lua_setglobal(L, "http_request");
 
     lua_createtable(L, 0, 4);
-    lua_pushcclosure(L, l_task_wait, 0);
+    lua_pushcclosure(L, l_task_wait, nullptr, 0);
     lua_setfield(L, -2, "wait");
-    lua_pushcclosure(L, l_task_spawn, 0);
+    lua_pushcclosure(L, l_task_spawn, nullptr, 0);
     lua_setfield(L, -2, "spawn");
-    lua_pushcclosure(L, l_task_spawn, 0);
+    lua_pushcclosure(L, l_task_spawn, nullptr, 0);
     lua_setfield(L, -2, "defer");
-    lua_pushcclosure(L, l_task_delay, 0);
+    lua_pushcclosure(L, l_task_delay, nullptr, 0);
     lua_setfield(L, -2, "delay");
     lua_setglobal(L, "task");
 
     // Roblox-style shorthands.
-    lua_pushcclosure(L, l_wait, 0);
+    lua_pushcclosure(L, l_wait, nullptr, 0);
     lua_setglobal(L, "wait");
-    lua_pushcclosure(L, l_spawn, 0);
+    lua_pushcclosure(L, l_spawn, nullptr, 0);
     lua_setglobal(L, "spawn");
-    lua_pushcclosure(L, l_delay, 0);
+    lua_pushcclosure(L, l_delay, nullptr, 0);
     lua_setglobal(L, "delay");
 
     lua_createtable(L, 0, 1);
-    lua_pushcclosure(L, l_instance_new, 0);
+    lua_pushcclosure(L, l_instance_new, nullptr, 0);
     lua_setfield(L, -2, "new");
     lua_setglobal(L, "Instance");
 

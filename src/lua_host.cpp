@@ -19,7 +19,7 @@ LuaHost::LuaHost(const Game& game) : origin_(std::chrono::steady_clock::now()) {
 LuaHost::~LuaHost() {
     if (!main_) return;
     for (auto& task : tasks_) {
-        if (task.ref != 0) luaL_unref(main_, LUA_REGISTRYINDEX, task.ref);
+        if (task.ref != 0) lua_unref(main_, task.ref);
     }
     lua_close(main_);
 }
@@ -47,14 +47,15 @@ bool LuaHost::execute(std::string_view name, std::string_view source, std::strin
     }
 
     lua_State* co = lua_newthread(main_);
-    const int ref = luaL_ref(main_, LUA_REGISTRYINDEX);
+    const int ref = lua_ref(main_, -1);
+    lua_pop(main_, 1);
     const std::string chunk_name(name);
     const int load_status = luau_load(co, chunk_name.c_str(), bytecode, bytecode_size, 0);
     std::free(bytecode);
     if (load_status != 0) {
         const char* message = lua_tostring(co, -1);
         error = message ? std::string(message) : "compile error";
-        luaL_unref(main_, LUA_REGISTRYINDEX, ref);
+        lua_unref(main_, ref);
         return false;
     }
 
@@ -76,7 +77,7 @@ void LuaHost::suspend(lua_State* co, double seconds) {
 
 void LuaHost::adopt(lua_State* co, int ref, double delay_seconds) {
     if (!main_ || !co) {
-        if (main_ && ref != 0) luaL_unref(main_, LUA_REGISTRYINDEX, ref);
+        if (main_ && ref != 0) lua_unref(main_, ref);
         return;
     }
     Task task;

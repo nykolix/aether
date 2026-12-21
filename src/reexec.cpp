@@ -25,7 +25,7 @@ std::wstring arguments_after_program(const std::wstring& line) {
     return line.substr(i);
 }
 
-std::wstring quoted(const std::wstring& text) {
+std::wstring quoted_path(const std::wstring& text) {
     std::wstring out = L"\"";
     out += text;
     out += L"\"";
@@ -113,7 +113,7 @@ bool reexec_neutral(std::string& report) {
     }
 
     // Start the copy with the same arguments, in the same console.
-    std::wstring command = quoted(destination);
+    std::wstring command = quoted_path(destination);
     command += arguments_after_program(GetCommandLineW());
 
     STARTUPINFOW startup{};

@@ -398,6 +398,15 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     calls made inside the kernel, not a different check. When the driver cannot
     be loaded or refuses a request, the session falls back to the user-mode
     handle and the report says which path read the client.
+25. **The re-check runs when the report is printed, not after it.** The
+    self-check is run a second time inside the report, after the burst handle is
+    closed and the run's reads and scripts are done, and its result is shown
+    next to the startup one; the report lines printed after it (and any script
+    prints or log lines that come later) are not in that view, and the check is
+    the same one as at startup (whole-literal, case-sensitive strings, 16 hits
+    a place, 128 MiB of file, 64 MiB of heap), so what was already out of its
+    reach then is still out of it. A re-check that cannot run is reported as
+    unknown, not as clear.
 
 ## Build
 
@@ -555,15 +564,20 @@ out as committed and accessible. The `anti-tamper markers` line lists the marker
 found in the client's module (with their RVAs) and how many were looked for, or
 `unknown (...)` when the module could not be scanned. The `scrubbed strings` line
 shows how many of the loader's own literals were XORed in its image. The
-`self-check` line is the reverse view: what a scan of the loader's own process
-would see - its window title, PEB image path and command line, the file it is
+`self-check` line is the reverse view, twice: `at startup: ...; at the report:
+...`, what a scan of the loader's own process would see when the loader starts
+and what it would see when the report is printed (after the run's reads are
+done, with the log lines, script prints and report strings that have been added
+to the heap and to files since). Each view gives the window title, PEB image path
+and command line, the file it is
 actually running from (the neutral-named copy when the loader re-executed to
 one), module count (and
 any module names containing a telltale word), RWX pages, and the telltale strings
 found with where each one was found (image with its RVA, file with its file
 offset, heap with its address) - or `unknown (...)` when the check could not
 run, plus `file unknown (...)` or `heap unknown (...)` when the executable or
-the heap could not be scanned. The `client handles` line is what a handle-enumeration scan of the system
+the heap could not be scanned (the re-check that cannot run says `unknown
+(...)`, never clear). The `client handles` line is what a handle-enumeration scan of the system
 would see: how many handles Aether's own pid holds, then every handle to the
 client with its granted rights and whether it is open between bursts (`none to
 the client (no handle open between bursts): a handle scan finds nothing` when

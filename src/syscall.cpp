@@ -5,6 +5,10 @@
 namespace aether::sys {
 namespace {
 
+// NtOpenFile create options (the FILE_* option bits from winternl.h).
+constexpr std::uint32_t kFileSynchronousIoNonAlert = 0x00000020;
+constexpr std::uint32_t kFileNonDirectoryFile = 0x00000040;
+
 struct UnicodeString {
     std::uint16_t length;
     std::uint16_t maximum;
@@ -274,7 +278,7 @@ NtStatus open_file(const std::wstring& path, HANDLE* out) {
         ssn, reinterpret_cast<std::uintptr_t>(&handle), FILE_READ_DATA | SYNCHRONIZE,
         reinterpret_cast<std::uintptr_t>(&attributes), reinterpret_cast<std::uintptr_t>(&io),
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+        kFileSynchronousIoNonAlert | kFileNonDirectoryFile);
     if (status >= 0) *out = reinterpret_cast<HANDLE>(handle);
     return status;
 }
@@ -338,7 +342,7 @@ NtStatus open_device(const std::wstring& path, HANDLE* out) {
         ssn, reinterpret_cast<std::uintptr_t>(&handle),
         SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA,
         reinterpret_cast<std::uintptr_t>(&attributes), reinterpret_cast<std::uintptr_t>(&io),
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_SYNCHRONOUS_IO_NONALERT);
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, kFileSynchronousIoNonAlert);
     if (status >= 0) *out = reinterpret_cast<HANDLE>(handle);
     return status;
 }
