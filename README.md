@@ -417,6 +417,13 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     `aether.offsets` exists, leaves the temp copies and the driver alone, and
     the script it runs is bounded to 30 seconds of `task.wait` tasks. It is the
     same never-run-against-a-live-client code as the console version.
+27. **A forced injection is detectable by design.** `--inject-force` skips the
+    gate, not the detection: the payload is still mapped memory (not in the
+    client's module list) started by a thread that begins outside the modules,
+    and its thread start and memory protection change are what the guard checks.
+    So a clear check only means the check found nothing at that moment, and a
+    forced injection is the one most likely to be seen; nothing here hides the
+    payload from a guard that is running or looks later.
 
 ## Build
 
@@ -475,6 +482,7 @@ aether.exe --rate 200 --stealth      cap read syscalls at 200 per second (report
 aether.exe --driver C:\x\helper.sys --stealth   read through the kernel helper driver (report shows the read path)
 aether.exe --stealth-profile paranoid --stealth   paranoid preset: more decoys, longer pauses, shorter bursts
 aether.exe --inject --stealth         inject only if the check finds nothing, print the verdict
+aether.exe --inject-force --stealth   inject even if the check finds something (may be seen)
 aether.exe --log run.txt             also append every log line and script print to run.txt
 aether.exe --watch --script x.lua    re-run x.lua whenever its file changes on disk
 aether.exe --hub scripts\helpers      run every .lua in that folder at startup, in name order
@@ -507,6 +515,13 @@ read-only, with no thread and no memory writes - and logs why. Only a clear chec
 maps in the Luau host payload, starts it and waits for it to report ready, and
 removes it before the loader exits. The `--stealth` report's `injection` line
 shows the verdict and whether the payload ran or the loader stayed external.
+
+`--inject-force` injects even when the check finds something detectable: it logs
+what was found (a guard module, a thread outside the modules, guard pages, a
+guard driver, or a check that could not run) and maps in the same payload
+anyway. It is not meant to be undetectable - a forced injection is exactly the
+case a guard is likely to see - and the report's `injection` line says `forced`
+with the verdict.
 
 While the loader runs, a full-screen dashboard is on the console: the title bar
 shows the pid, the client version and where the offsets came from, the next row

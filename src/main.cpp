@@ -39,6 +39,7 @@ struct Options {
     bool discover = false;
     bool save = false;
     bool inject = false;
+    bool inject_force = false;
     bool watch = false;
     std::optional<std::uint32_t> decoys;
     std::uint32_t rate = 0;
@@ -78,6 +79,9 @@ void print_usage() {
         "  --inject           inject only if the pre-injection check finds nothing that\n"
         "                     would make it detectable (guard, guard pages, guard driver);\n"
         "                     otherwise stay external, read-only, and log why\n"
+        "  --inject-force    inject even when the check finds something detectable: it\n"
+        "                     logs what was found and injects anyway (may be seen;\n"
+        "                     not meant to be undetectable)\n"
         "  --stealth           print a stealth read session report (handle rights, opens\n"
         "                     and closes, syscalls, chunk sizes, timing; confirms no\n"
         "                     writes or page protection changes) when the run ends;\n"
@@ -276,6 +280,8 @@ int wmain(int argc, wchar_t** argv) {
             options.watch = true;
         } else if (arg == L"--inject") {
             options.inject = true;
+        } else if (arg == L"--inject-force") {
+            options.inject_force = true;
         } else {
             LOG_ERR("unknown option %ls (try --help)", argv[i]);
             return 2;
@@ -379,29 +385,50 @@ int wmain(int argc, wchar_t** argv) {
         LOG_WARN("anti-tamper markers: %s", aether::markers_summary(markers).c_str());
     }
 
-    // 2b. Injection gate: inject only when the check finds nothing detectable.
-    if (options.inject) {
+    // 2b. Injection gate: --inject injects only when the check finds nothing
+    //     detectable; --inject-force injects anyway and logs what it found.
+    if (options.inject || options.inject_force) {
         aether::InjectCheck check;
         aether::check_injection(process, check);
-        if (check.detectable()) {
+        if (check.detectable() && !options.inject_force) {
             LOG_WARN("injection skipped: %s (staying external, read-only)", check.verdict().c_str());
             process.set_injection_state("check: " + check.verdict() +
                                         " -> stayed external, no thread, no writes");
         } else {
+            const bool forced = options.inject_force && check.detectable();
+            if (forced) {
+                LOG_WARN("injection forced: %s (injecting anyway; it may be seen)",
+                         check.verdict().c_str());
+            }
+            char prefix[384];
+            if (forced) {
+                std::snprintf(prefix, sizeof(prefix), "check: %s -> forced, ",
+                              check.verdict().c_str());
+            } else {
+                std::snprintf(prefix, sizeof(prefix), "check: nothing found -> ");
+            }
             std::string payload_error;
             if (payload.start(process, payload_error) && payload.ready()) {
                 LOG_INFO("injection: the Luau host payload is ready at 0x%llX (pid %u)",
                          static_cast<unsigned long long>(payload.base()), process.pid());
-                char state[160];
-                std::snprintf(state, sizeof(state),
-                              "check: nothing found -> payload ran (Luau host ready at 0x%llX), "
-                              "removed before exit",
-                              static_cast<unsigned long long>(payload.base()));
+                char state[512];
+                if (forced) {
+                    std::snprintf(state, sizeof(state),
+                                  "check: %s -> forced, payload ran (Luau host ready at 0x%llX), "
+                                  "removed before exit",
+                                  check.verdict().c_str(),
+                                  static_cast<unsigned long long>(payload.base()));
+                } else {
+                    std::snprintf(state, sizeof(state),
+                                  "check: nothing found -> payload ran (Luau host ready at 0x%llX), "
+                                  "removed before exit",
+                                  static_cast<unsigned long long>(payload.base()));
+                }
                 process.set_injection_state(state, true);
             } else {
                 LOG_ERR("injection failed: %s", payload_error.c_str());
                 payload.remove();
-                process.set_injection_state("check: nothing found -> payload failed: " +
+                process.set_injection_state(std::string(prefix) + "payload failed: " +
                                             payload_error);
             }
         }
