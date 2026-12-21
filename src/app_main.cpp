@@ -383,7 +383,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     UNREFERENCED_PARAMETER(show);
 
     // No terminal: the log lines stay in the output box, not on stdout.
-    (void)std::freopen("NUL", "w", stdout);
+    FILE* sink = nullptr;
+    (void)freopen_s(&sink, "NUL", "w", stdout);
 
     aether::scrub_image();
     aether::stealth::init();
@@ -392,7 +393,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     window_class.style = CS_HREDRAW | CS_VREDRAW;
     window_class.lpfnWndProc = window_proc;
     window_class.hInstance = instance;
-    window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window_class.hCursor = LoadCursorA(nullptr, IDC_ARROW);
     window_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     window_class.lpszClassName = L"AetherWindow";
     if (RegisterClassW(&window_class) == 0) return 1;
