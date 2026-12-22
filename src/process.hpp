@@ -57,6 +57,11 @@ public:
     void set_mapped_image(std::string_view report) const {
         session_.set_mapped_image(report);
     }
+    // The --audit checklist and the loader-side observations it needs; with
+    // `enabled`, the --stealth report prints the checklist after it.
+    void set_audit(bool enabled, const AuditFacts& facts) const {
+        session_.set_audit(enabled, facts);
+    }
     // The disguise the loader runs under; the --stealth report shows it.
     void set_disguise(std::string_view disguise) const { session_.set_disguise(disguise); }
     // The anti-tamper marker scan's summary; the --stealth report shows it.

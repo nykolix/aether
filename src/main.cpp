@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "audit.hpp"
 #include "dashboard.hpp"
 #include "disguise.hpp"
 #include "inject.hpp"
@@ -38,6 +39,7 @@ struct Options {
     std::uint32_t wait_seconds = 120;
     bool dump = false;
     bool stealth = false;
+    bool audit = false;
     bool discover = false;
     bool save = false;
     bool inject = false;
@@ -99,6 +101,12 @@ void print_usage() {
         "                     and closes, syscalls, chunk sizes, timing; confirms no\n"
         "                     writes or page protection changes) when the run ends;\n"
         "                     alone, probe the game, print the report and exit\n"
+        "  --audit            with --stealth: print a checklist of what a scan can see at\n"
+        "                     the end (open handles, the mapped image, the patched check\n"
+        "                     sites and page protection changes, telltale strings, the\n"
+        "                     thread's start address and name, the temp copy, the profile\n"
+        "                     file on disk, the driver's device and service), each clear,\n"
+        "                     visible or unknown (...)\n"
         "  --log <path>       also append every log line and script print to this file,\n"
         "                     timestamped and flushed per line\n"
         "  --report <path>    also append the --stealth report lines to this file,\n"
@@ -284,6 +292,8 @@ int wmain(int argc, wchar_t** argv) {
             options.dump = true;
         } else if (arg == L"--stealth") {
             options.stealth = true;
+        } else if (arg == L"--audit") {
+            options.audit = true;
         } else if (arg == L"--decoys") {
             options.decoys = static_cast<std::uint32_t>(std::wcstoul(next().c_str(), nullptr, 10));
         } else if (arg == L"--rate") {
@@ -380,6 +390,7 @@ int wmain(int argc, wchar_t** argv) {
         LOG_WARN("self-check: %s", aether::self_check_summary(self_check).c_str());
     }
     aether::InjectedPayload payload;
+    aether::AuditFacts audit_facts;  // sampled before the payload is removed
     aether::Dashboard dashboard;
     auto finish = [&](int code) {
         dashboard.close();  // back to the normal screen before the report
@@ -400,6 +411,28 @@ int wmain(int argc, wchar_t** argv) {
                 payload.integrity_reapplied(),
                 aether::integrity_reapply_summary(payload.integrity(), holding));
             process.set_mailbox_clears(payload.mailbox_clears());
+            // The --audit checklist: the mapped image, the thread and the check
+            // sites are sampled now, before the payload is removed and its
+            // originals put back.
+            if (options.audit) {
+                audit_facts.image_path = payload.result().image_path;
+                audit_facts.image_base = payload.base();
+                audit_facts.image_size = payload.result().image_bytes;
+                audit_facts.executable_pages = payload.result().executable_pages;
+                audit_facts.headers_zeroed = payload.headers_zeroed();
+                audit_facts.headers_zero_error = std::string(payload.headers_zero_error());
+                audit_facts.thread_start = payload.start_address();
+                audit_facts.thread_in_module = payload.start_in_module();
+                audit_facts.thread_module = std::string(payload.start_module());
+                audit_facts.thread_name = std::string(payload.thread_name());
+                audit_facts.integrity_scanned = payload.integrity().scanned;
+                audit_facts.integrity_detail = payload.integrity().detail;
+                audit_facts.integrity_sites_found = payload.integrity().sites_found;
+                audit_facts.integrity_sites_patched = payload.integrity().sites_patched;
+                audit_facts.integrity_reapplied = payload.integrity().reapplied;
+                audit_facts.integrity_holding = holding;
+                process.set_audit(true, audit_facts);
+            }
         }
         payload.remove();   // remove the payload before the loader exits
         if (options.stealth) process.print_report();
@@ -581,6 +614,9 @@ int wmain(int argc, wchar_t** argv) {
             // noted as legacy.
             const std::string path = aether::wide_to_utf8(profile_path);
             const std::string legacy = legacy_profile ? ", legacy aether.offsets" : "";
+            audit_facts.profile_loaded = true;
+            audit_facts.profile_path = path;
+            audit_facts.profile_legacy = legacy_profile;
             if (!version.empty() && profile_version == version) {
                 process.set_offsets_source("the profile (" + path + ", client " + version +
                                             " matched" + legacy + ")");

@@ -124,6 +124,7 @@ struct ExecResult {
     std::uint32_t calls = 0;      // client method calls the executor's thread made
     std::uint32_t loop_writes = 0;  // writes one loop made (read_exec_slot)
     std::string thread_name;      // the name the executor set for its thread (empty: not set)
+    std::size_t executable_pages = 0;  // private executable pages the code sections got
 };
 
 // Reads the executor image: aether-exec.dll next to aether.exe, a

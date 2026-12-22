@@ -50,7 +50,8 @@ add_library(aether_core STATIC
   src/lua_host.cpp
   src/api.cpp
   src/http.cpp
-  src/stealth.cpp)
+  src/stealth.cpp
+  src/audit.cpp)
 
 target_include_directories(aether_core PUBLIC src)
 target_link_libraries(aether_core PUBLIC Luau.VM Luau.Compiler winhttp version psapi advapi32)

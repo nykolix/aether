@@ -119,6 +119,10 @@ StubPage& stub_page() {
     return state;
 }
 
+// How many NtProtectVirtualMemory calls succeeded (the mapped image's sections,
+// the stub page and the patched check sites): the --audit checklist shows it.
+std::uint32_t g_protection_changes = 0;
+
 void rotate_stub_page(StubPage& state) {
     unsigned char* fresh = static_cast<unsigned char*>(
         VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
@@ -159,6 +163,10 @@ NtStatus call(std::uint32_t ssn, std::uintptr_t a1, std::uintptr_t a2, std::uint
 
 std::uint32_t stub_page_count() {
     return stub_page().pages;
+}
+
+std::uint32_t protection_changes() {
+    return g_protection_changes;
 }
 
 namespace {
@@ -387,6 +395,7 @@ NtStatus protect_virtual_memory(HANDLE process, std::uintptr_t* base, std::size_
                              reinterpret_cast<std::uintptr_t>(size), protection,
                              reinterpret_cast<std::uintptr_t>(&old));
     if (old_protection) *old_protection = old;
+    if (status >= 0) ++g_protection_changes;
     return status;
 }
 

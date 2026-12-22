@@ -78,4 +78,8 @@ std::uint32_t syscall_number_of(const char* name);
 // fresh address after a random number of system calls.
 std::uint32_t stub_page_count();
 
+// How many NtProtectVirtualMemory calls succeeded: the mapped image's sections,
+// the stub page and the patched check sites; the --audit checklist shows it.
+std::uint32_t protection_changes();
+
 }  // namespace aether::sys

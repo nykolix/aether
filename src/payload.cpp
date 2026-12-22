@@ -456,11 +456,16 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
         if (section.Misc.VirtualSize == 0) continue;
         std::uintptr_t section_base = remote + section.VirtualAddress;
         std::size_t section_size = section.Misc.VirtualSize;
-        if (sys::protect_virtual_memory(handle, &section_base, &section_size,
-                                        section_protection(section.Characteristics)) < 0) {
+        const std::uint32_t protection = section_protection(section.Characteristics);
+        if (sys::protect_virtual_memory(handle, &section_base, &section_size, protection) < 0) {
             error = "NtProtectVirtualMemory failed for a section";
             free_remote(handle, base, image_size);
             return false;
+        }
+        // The executable pages a region scan sees (code execute-read).
+        if (protection == PAGE_EXECUTE_READ) {
+            out.executable_pages +=
+                (static_cast<std::size_t>(section.Misc.VirtualSize) + 0xFFF) / 0x1000;
         }
     }
 

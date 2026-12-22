@@ -332,6 +332,11 @@ void StealthSession::set_mapped_image(std::string_view report) {
     mapped_image_.assign(report.data(), report.size());
 }
 
+void StealthSession::set_audit(bool enabled, const AuditFacts& facts) {
+    audit_enabled_ = enabled;
+    audit_facts_ = facts;
+}
+
 void StealthSession::set_disguise(std::string_view disguise) {
     disguise_.assign(disguise.data(), disguise.size());
 }
@@ -966,6 +971,12 @@ void StealthSession::print_report() {
     } else {
         report_print("  confirmed            : read-only - only NtReadVirtualMemory and "
                     "NtQueryInformationProcess were used; no write and no page-protection change\n");
+    }
+    // The --audit checklist: one line per known detection point with what was
+    // observed, each clear, visible or unknown (...); it goes to the console
+    // and, with --report, to the report file.
+    if (audit_enabled_) {
+        print_audit(audit_facts_, handles, recheck, driver_active_, driver_fallback_);
     }
     std::fflush(stdout);
 }

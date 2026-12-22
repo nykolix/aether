@@ -255,6 +255,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   with their granted rights and whether they are open between bursts (the burst
   handle is closed before the scan) in the report's `client handles` line, or
   `unknown (...)` when the enumeration could not run.
+- `src/audit.cpp` - the `--audit` checklist (with `--stealth`): at the end, after
+  the report, prints one line per known detection point with what was observed -
+  open handles to the client (from the handle check), the mapped image's private
+  executable pages and whether its PE header is present or zeroed (sampled
+  before the payload is removed), the patched check sites and the page
+  protection changes (the successful `NtProtectVirtualMemory` calls: the
+  image's sections, the stub page and the patched sites), telltale strings in
+  the loader's image, file and heap (from the report-time self-check), the
+  executor thread's start address and name, the temp copy (the file the loader
+  runs from, and whether it is a neutral-named copy in the temp folder), the
+  profile file on disk, and the driver's device and service when used. Each
+  line says `clear`, `visible` or `unknown (...)`; a check that could not run is
+  never reported as clear, and the checklist goes to the console and, with
+  `--report`, to the report file.
 - `src/markers.cpp` - the anti-tamper marker scan: looks in the client's module for
   placeholder guard strings, check names and byte patterns (the same readable-region
   scan as `--scan`), and lists what was found with its RVA in the `--stealth`
@@ -748,6 +762,24 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     replaced by the legacy file (the run falls back to the signature scan, the
     version table or `--offsets`), and a legacy file that was loaded is noted
     as legacy in the report's `offsets` line and logs a warning.
+41. **The audit checklist only repeats what was already observed.** `--audit`
+    prints its lines from the checks the report already ran (the handle check,
+    the self-check at the report, the integrity patch state) and from what was
+    sampled just before the payload is removed (the mapped image and its PE
+    header, the thread), the `NtProtectVirtualMemory` calls that succeeded, the
+    running file and the profile files on disk; it is a summary at the end, not
+    a new scan. `visible` means the thing was there to be seen (a handle, the
+    private image while it ran, patched check sites or page protection changes,
+    a telltale string, the thread, a temp copy, a profile file on disk, the
+    driver's device), `clear` means the check found nothing, and `unknown (...)`
+    means a check could not run (never `clear`). The image, the thread and the
+    patch state are gone after the payload is removed, so the checklist only
+    shows the observation taken before it; a `clear` on the handles line only
+    covers Aether's own pid, the telltale strings are only the whole literals
+    the self-check looks for, the temp copy line only says whether the running
+    file is a neutral-named copy in the temp folder (the copy stays on disk), a
+    `--driver` that failed to load leaves the device and service state
+    `unknown`, and without `--stealth` nothing is printed.
 
 ## Build
 
@@ -809,6 +841,7 @@ aether.exe --driver C:\x\helper.sys --stealth   read through the kernel helper d
 aether.exe --stealth-profile paranoid --stealth   paranoid preset: more decoys, longer pauses, shorter bursts
 aether.exe --inject --stealth         inject only if the check finds nothing, print the verdict
 aether.exe --inject-force --stealth   inject even if the check finds something (may be seen)
+aether.exe --inject --stealth --audit inject, print the report and the audit checklist
 aether.exe --log run.txt             also append every log line and script print to run.txt
 aether.exe --watch --script x.lua    re-run x.lua whenever its file changes on disk
 aether.exe --hub scripts\helpers      run every .lua in that folder at startup, in name order
@@ -982,6 +1015,21 @@ the same timestamp and flushed per line. Without `--report` the report goes to
 the console only; a file that cannot be opened is logged and skipped, and the
 report still goes to the console.
 
+`--audit` (with `--stealth`) adds a checklist after the report: one line per
+known detection point - `open handles`, `mapped image`, `check sites`,
+`telltale strings`, `executor thread`, `temp copy`, `profile file` and `driver` -
+each starting with `clear`, `visible` or `unknown (...)` and saying what was
+observed (the handle rights and whether it is open between bursts; the image's
+address, size, private executable pages and whether its PE header is present or
+zeroed; the check sites found, patched, holding the bypass and re-applied, and
+the page protection changes; the telltale string hits in the image, file and
+heap; the thread's start address inside or outside the client's module and its
+name; whether the running file is a neutral-named copy in the temp folder;
+whether a profile file is on disk and was loaded; the driver's device and
+service). A check that could not run is reported as `unknown (...)` and never
+as clear. The checklist prints to the console and, with `--report`, to the
+report file.
+
 `--hold` keeps the loader running after the `--script` files, the `--hub` folder
 and any `--loop` have finished: it pumps the dashboard, the read session's
 bursts and the integrity re-apply polling until Esc is pressed (or the terminal
@@ -1091,6 +1139,7 @@ src/
   markers.*      anti-tamper marker scan: guard strings, names and byte patterns
   integrity.*    anti-tamper integrity checks: check sites found and patched
   self_check.*   loader's own process check: title, PEB, modules, RWX, strings
+  audit.*        --audit checklist: one line per detection point, clear/visible/unknown
   scrub.*        loader's own strings, XORed in its image and decoded at use
   roblox.*       DataModel, instance tree, offsets + --offsets parser
   lua_host.*     Luau state, compile+load, coroutine task scheduler

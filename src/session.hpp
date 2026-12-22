@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "audit.hpp"
 #include "driver.hpp"
 #include "guard_watch.hpp"
 
@@ -128,6 +129,11 @@ public:
     // The mapped executor image (its file, base and size) and whether its PE
     // headers were zeroed after the thread started; the report shows it.
     void set_mapped_image(std::string_view report);
+    // The --audit checklist: the loader-side observations the session does not
+    // keep itself (the mapped image, the thread, the check sites and the
+    // profile file). When `enabled`, the checklist is printed after the
+    // report.
+    void set_audit(bool enabled, const AuditFacts& facts);
     // The disguise the loader runs under; the report shows it.
     void set_disguise(std::string_view disguise);
     // The anti-tamper marker scan's summary; the report shows it.
@@ -251,6 +257,8 @@ private:
     std::uintptr_t executor_entry_ = 0;  // the payload entry the stub jumped to
     std::string executor_thread_name_;    // the name the executor's thread set
     std::string mapped_image_;           // the mapped image's report line
+    bool audit_enabled_ = false;          // --audit: print the checklist after the report
+    AuditFacts audit_facts_;              // the loader-side observations for the checklist
     std::uint64_t in_client_writes_ = 0;  // writes made by the in-client executor's thread
     std::uint32_t client_thread_ = 0;     // that thread's id inside the client
     std::uint32_t loops_started_ = 0;     // background loops started in the client
