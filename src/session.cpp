@@ -318,6 +318,14 @@ void StealthSession::set_injection_state(std::string_view state, bool injected) 
     injected_ = injected;
 }
 
+void StealthSession::set_executor_start(std::uintptr_t start, bool in_module,
+                                         std::string_view module, std::uintptr_t entry) {
+    executor_start_ = start;
+    executor_in_module_ = in_module;
+    executor_module_.assign(module.data(), module.size());
+    executor_entry_ = entry;
+}
+
 void StealthSession::set_disguise(std::string_view disguise) {
     disguise_.assign(disguise.data(), disguise.size());
 }
@@ -829,6 +837,22 @@ void StealthSession::print_report() {
                 offsets_source_.empty() ? "none" : offsets_source_.c_str());
     std::printf("  injection            : %s\n",
                 injection_state_.empty() ? "not run" : injection_state_.c_str());
+    if (executor_start_ != 0) {
+        if (executor_in_module_) {
+            std::printf("  executor start        : 0x%llX inside the module (%s): a jump stub in "
+                        "the client's module jumped to the payload entry at 0x%llX\n",
+                        static_cast<unsigned long long>(executor_start_),
+                        executor_module_.empty() ? "name unknown" : executor_module_.c_str(),
+                        static_cast<unsigned long long>(executor_entry_));
+        } else {
+            std::printf("  executor start        : 0x%llX outside the module (started at the "
+                        "payload entry; no stub in the client's module)\n",
+                        static_cast<unsigned long long>(executor_start_));
+        }
+    } else {
+        std::printf("  executor start        : none (the loader stayed external, or injection "
+                    "failed)\n");
+    }
     std::printf("  injected scripts      : %llu sent, %llu bytes to the client, %llu bytes back, "
                 "last error: %s\n",
                 static_cast<unsigned long long>(s.scripts_sent),

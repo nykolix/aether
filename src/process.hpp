@@ -45,6 +45,12 @@ public:
     void set_injection_state(std::string_view state, bool injected = false) const {
         session_.set_injection_state(state, injected);
     }
+    // The executor thread's start address and whether it was inside the
+    // client's module; the --stealth report shows them.
+    void set_executor_start(std::uintptr_t start, bool in_module, std::string_view module,
+                             std::uintptr_t entry) const {
+        session_.set_executor_start(start, in_module, module, entry);
+    }
     // The disguise the loader runs under; the --stealth report shows it.
     void set_disguise(std::string_view disguise) const { session_.set_disguise(disguise); }
     // The anti-tamper marker scan's summary; the --stealth report shows it.

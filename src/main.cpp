@@ -437,6 +437,8 @@ int wmain(int argc, wchar_t** argv) {
                                   printed.c_str());
                 }
                 process.set_injection_state(state, true);
+                process.set_executor_start(payload.start_address(), payload.start_in_module(),
+                                            payload.start_module(), payload.entry_address());
             } else {
                 LOG_ERR("injection failed: %s", payload_error.c_str());
                 payload.remove();

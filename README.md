@@ -80,12 +80,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   counts as "detectable" too. With `--inject`, injection only happens when the
   check finds nothing (`--inject-force` injects anyway): Aether maps the
   executor image (below) into the client with `NtAllocateVirtualMemory`,
-  `NtWriteVirtualMemory` and `NtProtectVirtualMemory`, starts it at its entry
-  point in a remote thread with `NtCreateThreadEx` (`rcx` = the mailbox),
-  polls the mailbox through the read session until the Luau state started and
-  the test script ran, and removes it before the loader exits
-  (`NtFreeVirtualMemory` after the executor's thread has ended). Otherwise the
-  loader stays external and read-only (no thread, no memory writes) and logs why.
+  `NtWriteVirtualMemory` and `NtProtectVirtualMemory`, writes a 16-byte jump
+  stub (`mov rax, entry; jmp rax`) into a code cave in the client's own module
+  and starts the remote thread with `NtCreateThreadEx` at that stub
+  (`rcx` = the mailbox), so the thread's start address is inside the client
+  module instead of the payload entry outside every module (without a cave it
+  starts at the entry), polls the mailbox through the read session until the
+  Luau state started and the test script ran, and removes it before the loader
+  exits (`NtFreeVirtualMemory` after the executor's thread has ended, and the
+  stub's original bytes put back). Otherwise the loader stays external and
+  read-only (no thread, no memory writes) and logs why.
 - `src/payload.cpp` - the executor image and its manual mapping: reads
   `aether-exec.dll` next to `aether.exe` (a self-contained PE: the Luau VM plus
   the bootstrap entry), allocates `SizeOfImage` with `NtAllocateVirtualMemory`,
@@ -442,11 +446,13 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     same never-run-against-a-live-client code as the console version.
 27. **A forced injection is detectable by design.** `--inject-force` skips the
     gate, not the detection: the payload is still mapped memory (not in the
-    client's module list) started by a thread that begins outside the modules,
-    and its thread start and memory protection change are what the guard checks.
-    So a clear check only means the check found nothing at that moment, and a
-    forced injection is the one most likely to be seen; nothing here hides the
-    payload from a guard that is running or looks later.
+    client's module list) started by a thread that jumps from a stub inside the
+    client's module to the payload entry (or starts at that entry outside the
+    modules when no code cave was found), and its thread start and memory
+    protection change are what the guard checks. So a clear check only means
+    the check found nothing at that moment, and a forced injection is the one
+    most likely to be seen; nothing here hides the payload from a guard that is
+    running or looks later.
 28. **The in-client executor only runs the script you give it, plain.** The
     mapped image is `aether-exec.dll`, manual-mapped by Aether's own loader code
     (not by the Windows loader): headers, sections, `IMAGE_REL_BASED_DIR64`
@@ -455,9 +461,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     have loaded fails the mapping, and forwarded exports are not followed). The
     image must sit next to `aether.exe` and be built with the static runtime
     (it is built that way, so it should import only `kernel32`). The thread
-    still starts at the image's own entry point outside every module, its pages
-    are private memory a region scan can see, and nothing patches the
-    anti-tamper checks. A script sent through the mailbox is capped at 12287
+    starts at a 16-byte jump stub written into a code cave (16-byte aligned
+    00 or CC padding) in the client's own module, so the start address is
+    inside that module; the cave is found by scanning the module's executable
+    regions and the stub's bytes and page protection are put back when the
+    executor is removed, but the cave itself stays Aether's write in the
+    client's module (it is not patched into any integrity check), and when no
+    cave is found the thread starts at the image's own entry point outside
+    every module. The image's pages are private memory a region scan can see,
+    and nothing patches the anti-tamper checks. A script sent through the
+    mailbox is capped at 12287
     bytes and its prints at 1024 bytes, it is plain Luau with `print`, `task`
     and `wait` (no game API, no reads of the game) and it does not write to the
     game; the Luau state lives inside the client, kept between scripts, and
@@ -559,6 +572,9 @@ read-only, with no thread and no memory writes - and logs why. Only a clear chec
 maps in the Luau host payload, starts it and waits for it to report ready, and
 removes it before the loader exits. The `--stealth` report's `injection` line
 shows the verdict and whether the payload ran or the loader stayed external;
+the `executor start` line shows the address the executor's thread started at
+and whether it was inside the client's module (the stub it jumped from and the
+payload entry it reached), or `outside the module` when no stub was placed;
 the `injected scripts` line shows how many scripts were sent to the in-client
 executor, the bytes written into its mailbox, the bytes read back, and the last
 error (or `none`).

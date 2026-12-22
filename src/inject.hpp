@@ -37,9 +37,13 @@ void check_injection(const Process& process, InjectCheck& out);
 // into the client with NtAllocateVirtualMemory, its headers and sections
 // written, relocations fixed, imports resolved against the client's modules and
 // section permissions set with NtProtectVirtualMemory, then started in a remote
-// thread with NtCreateThreadEx at its entry point with the mailbox as the
-// argument. It waits until the mailbox says the Luau state started and the
-// built-in test script ran, and removes the image before the loader exits.
+// thread with NtCreateThreadEx with the mailbox as the argument. The thread
+// starts at a small jump stub inside the client's own module (a few executable
+// bytes written into a code cave: `mov rax, entry; jmp rax`), so its start
+// address is inside the client module and not at the payload entry outside
+// every module; when no stub can be placed the thread starts at the entry. It
+// waits until the mailbox says the Luau state started and the built-in test
+// script ran, and removes the stub and the image before the loader exits.
 class InjectedPayload {
 public:
     InjectedPayload() = default;
@@ -59,6 +63,15 @@ public:
     // What the in-client executor did (loaded, test output, error, counts).
     const ExecResult& result() const { return result_; }
 
+    // The address the executor's thread started at (the stub inside the
+    // client's module when one was placed, else the payload entry) and whether
+    // that address was inside the client's module; the --stealth report shows
+    // them.
+    std::uintptr_t start_address() const { return start_; }
+    std::uintptr_t entry_address() const { return entry_; }
+    bool start_in_module() const { return in_module_; }
+    std::string_view start_module() const { return module_; }
+
     // Sends a script to the in-client executor and waits for its answer with the
     // same request id: `out.output` (in result()) gets what it printed, and
     // `error` why it failed. The Luau state inside the client is kept between
@@ -76,6 +89,13 @@ private:
     std::uintptr_t image_size_ = 0;
     std::uintptr_t mailbox_ = 0;
     bool ready_ = false;
+    std::uintptr_t start_ = 0;  // where the executor's thread started
+    std::uintptr_t entry_ = 0;  // the payload entry it jumps to
+    bool in_module_ = false;    // the start address is inside the client's module
+    std::string module_;       // the module the stub was placed in
+    std::uintptr_t stub_address_ = 0;           // the stub written into the client's module
+    std::vector<std::uint8_t> stub_original_;  // the bytes it replaced
+    std::uint32_t stub_protect_ = 0;            // the page's protection before the write
     ExecResult result_;
     std::uint32_t request_id_ = 0;
     std::uint64_t scripts_sent_ = 0;

@@ -120,6 +120,10 @@ public:
     void set_offsets_source(std::string_view source);
     // The injection gate's outcome; the report shows it.
     void set_injection_state(std::string_view state, bool injected = false);
+    // The executor thread's start address, whether it was inside the client's
+    // module and the payload entry it jumped to; the report shows them.
+    void set_executor_start(std::uintptr_t start, bool in_module, std::string_view module,
+                             std::uintptr_t entry);
     // The disguise the loader runs under; the report shows it.
     void set_disguise(std::string_view disguise);
     // The anti-tamper marker scan's summary; the report shows it.
@@ -205,6 +209,10 @@ private:
     std::string markers_report_;
     std::string self_check_;
     std::string injection_last_error_;
+    std::uintptr_t executor_start_ = 0;  // where the executor's thread started
+    bool executor_in_module_ = false;    // that address was inside the client's module
+    std::string executor_module_;       // the client module it was inside
+    std::uintptr_t executor_entry_ = 0;  // the payload entry the stub jumped to
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

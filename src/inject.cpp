@@ -194,6 +194,213 @@ bool kernel_guard_driver(std::string& detail, bool& unreadable) {
     return false;
 }
 
+// A file name out of a full path.
+std::string file_name(std::string_view path) {
+    const std::size_t slash = path.find_last_of("\\/");
+    return slash == std::string_view::npos ? std::string(path)
+                                           : std::string(path.substr(slash + 1));
+}
+
+bool same_name(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (fold(a[i]) != fold(b[i])) return false;
+    }
+    return true;
+}
+
+// The client's own module: the loaded module whose file name matches the
+// client's image path, else the first module of the loader list.
+bool client_module(const Process& process, std::vector<Process::LoadedModule>& modules,
+                   Process::LoadedModule& out) {
+    modules.clear();
+    if (!process.modules(modules) || modules.empty()) return false;
+    const std::wstring image = process.image_path();
+    if (!image.empty()) {
+        const std::string wanted = file_name(wide_to_utf8(image));
+        for (const Process::LoadedModule& module : modules) {
+            if (module.base == 0 || module.size == 0) continue;
+            if (same_name(file_name(wide_to_utf8(module.name)), wanted)) {
+                out = module;
+                return true;
+            }
+        }
+    }
+    for (const Process::LoadedModule& module : modules) {
+        if (module.base != 0 && module.size != 0) {
+            out = module;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The room the start stub needs (16 aligned bytes) and how far into the
+// client's module a code cave is looked for.
+constexpr std::size_t kStubBytes = 16;
+constexpr std::size_t kCaveScanBytes = 32u * 1024u * 1024u;
+
+// A code region: committed, readable and executable.
+bool executable_region(const Region& region) {
+    if (!region.readable) return false;
+    const std::uint32_t protect = region.protect & 0xFFu;
+    return protect == PAGE_EXECUTE || protect == PAGE_EXECUTE_READ ||
+           protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY;
+}
+
+// Finds `need` padding bytes (all 00 or all CC) at a 16-byte aligned address
+// inside the module's executable regions. `original` gets the bytes it covers.
+bool find_code_cave(const Process& process, std::uintptr_t module_base, std::size_t module_size,
+                    std::size_t need, std::uintptr_t& out, std::vector<std::uint8_t>& original) {
+    out = 0;
+    original.clear();
+    constexpr std::size_t kChunk = 64u * 1024u;
+    std::vector<std::uint8_t> buffer(kChunk);
+    const std::uintptr_t end = module_base + module_size;
+    std::uintptr_t address = module_base;
+    std::size_t scanned = 0;
+    while (address + need <= end && scanned < kCaveScanBytes) {
+        Region region;
+        if (!process.region(address, region)) {
+            address += 0x1000;  // the region query failed: step a page
+            continue;
+        }
+        if (!executable_region(region)) {
+            const std::uintptr_t next = region.base + region.size;
+            address = next > address ? next : address + 0x1000;
+            continue;
+        }
+        const std::uintptr_t region_end = (std::min)(region.base + region.size, end);
+        std::uintptr_t cursor = address;
+        while (cursor + need <= region_end && scanned < kCaveScanBytes) {
+            const std::size_t want = static_cast<std::size_t>(
+                (std::min)(static_cast<std::uintptr_t>(kChunk), region_end - cursor));
+            if (want < need) break;
+            if (!process.read(cursor, buffer.data(), want)) break;
+            scanned += want;
+            for (std::size_t i = 0; i + need <= want; ++i) {
+                const std::uintptr_t at = cursor + i;
+                if ((at & 0x0F) != 0) continue;  // a 16-byte aligned start
+                const std::uint8_t fill = buffer[i];
+                if (fill != 0x00 && fill != 0xCC) continue;
+                bool padding = true;
+                for (std::size_t j = 1; j < need; ++j) {
+                    if (buffer[i + j] != fill) {
+                        padding = false;
+                        break;
+                    }
+                }
+                if (!padding) continue;
+                out = at;
+                original.assign(buffer.data() + i, buffer.data() + i + need);
+                return true;
+            }
+            cursor += want;
+        }
+        address = region.base + region.size;
+    }
+    return false;
+}
+
+// The start stub placed in the client's module.
+struct ModuleStub {
+    std::uintptr_t address = 0;
+    std::string module;
+    std::vector<std::uint8_t> original;  // the bytes it replaces
+    std::uint32_t protect = 0;            // the page's protection before the write
+};
+
+// Writes the thread's start stub into the client's own module: `mov rax, entry;
+// jmp rax` in a code cave inside one of the module's executable regions. The
+// page is made writable for the write and its old protection is put back
+// afterwards. Returns false (with `detail` saying why) when the module or a
+// cave cannot be used.
+bool place_module_stub(const Process& process, HANDLE handle, std::uintptr_t entry,
+                       ModuleStub& out, std::string& detail) {
+    out = {};
+    detail.clear();
+    std::vector<Process::LoadedModule> modules;
+    Process::LoadedModule module;
+    if (!client_module(process, modules, module)) {
+        detail = "the client's module could not be found";
+        return false;
+    }
+    const std::string module_name = file_name(wide_to_utf8(module.name));
+
+    std::uintptr_t cave = 0;
+    std::vector<std::uint8_t> original;
+    if (!find_code_cave(process, module.base, module.size, kStubBytes, cave, original)) {
+        detail = "no 16-byte code cave was found in " + module_name;
+        return false;
+    }
+
+    std::uintptr_t page = cave;
+    std::size_t page_size = kStubBytes;
+    std::uint32_t old_protect = 0;
+    if (sys::protect_virtual_memory(handle, &page, &page_size, PAGE_EXECUTE_READWRITE,
+                                     &old_protect) < 0) {
+        detail = "NtProtectVirtualMemory failed for the stub in " + module_name;
+        return false;
+    }
+
+    std::uint8_t stub[kStubBytes] = {};
+    stub[0] = 0x48;  // mov rax, imm64 (the payload entry)
+    stub[1] = 0xB8;
+    std::memcpy(stub + 2, &entry, sizeof(entry));
+    stub[10] = 0xFF;  // jmp rax
+    stub[11] = 0xE0;
+    std::memset(stub + 12, 0x90, kStubBytes - 12);  // nop padding
+
+    std::size_t written = 0;
+    const auto status = sys::write_memory(handle, cave, stub, sizeof(stub), &written);
+    std::uintptr_t restore_base = cave;
+    std::size_t restore_size = kStubBytes;
+    std::uint32_t restored = 0;
+    const bool restored_ok =
+        sys::protect_virtual_memory(handle, &restore_base, &restore_size, old_protect,
+                                     &restored) >= 0;
+    if (status < 0 || written != sizeof(stub)) {
+        detail = "NtWriteVirtualMemory failed for the stub in " + module_name;
+        return false;
+    }
+    if (!restored_ok) {
+        LOG_WARN("executor: could not put back the protection of the stub page in %s",
+                 module_name.c_str());
+    }
+
+    out.address = cave;
+    out.module = module_name;
+    out.original = original;
+    out.protect = old_protect;
+    return true;
+}
+
+// Puts the original bytes and protection back where the start stub was.
+void remove_module_stub(HANDLE handle, std::uintptr_t address,
+                        const std::vector<std::uint8_t>& original, std::uint32_t protect) {
+    if (handle == nullptr || address == 0 || original.empty()) return;
+    std::uintptr_t page = address;
+    std::size_t page_size = original.size();
+    std::uint32_t old_protect = 0;
+    if (sys::protect_virtual_memory(handle, &page, &page_size, PAGE_EXECUTE_READWRITE,
+                                     &old_protect) < 0) {
+        LOG_WARN("executor: could not make the stub page writable to restore it");
+        return;
+    }
+    std::size_t written = 0;
+    const auto status = sys::write_memory(handle, address, original.data(), original.size(),
+                                           &written);
+    std::uintptr_t restore_base = address;
+    std::size_t restore_size = original.size();
+    std::uint32_t restored = 0;
+    if (sys::protect_virtual_memory(handle, &restore_base, &restore_size, protect, &restored) < 0) {
+        LOG_WARN("executor: could not put the protection back after restoring the stub");
+    }
+    if (status < 0 || written != original.size()) {
+        LOG_WARN("executor: could not restore the bytes of the stub in the client's module");
+    }
+}
+
 }  // namespace
 
 std::string InjectCheck::verdict() const {
@@ -342,9 +549,29 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
         return false;
     }
 
+    // The thread's start address: a small jump stub inside the client's own
+    // module (`mov rax, entry; jmp rax`), so the new thread starts at an
+    // address inside the module instead of the payload entry outside every
+    // module. Without a stub the thread starts at the entry itself.
+    ModuleStub stub;
+    std::string stub_detail;
+    const bool stub_placed = place_module_stub(process, handle, entry, stub, stub_detail);
+    if (stub_placed) {
+        LOG_INFO("executor: thread start stub at 0x%llX inside %s (jumps to the payload entry "
+                 "at 0x%llX)",
+                 static_cast<unsigned long long>(stub.address), stub.module.c_str(),
+                 static_cast<unsigned long long>(entry));
+    } else {
+        LOG_WARN("executor: no start stub in the client's module (%s); the thread starts at "
+                 "the payload entry 0x%llX outside every module",
+                 stub_detail.c_str(), static_cast<unsigned long long>(entry));
+    }
+    const std::uintptr_t start = stub_placed ? stub.address : entry;
+
     HANDLE thread = nullptr;
-    if (sys::create_thread(handle, entry, mailbox, &thread) < 0 || !thread) {
+    if (sys::create_thread(handle, start, mailbox, &thread) < 0 || !thread) {
         error = "NtCreateThreadEx failed for the executor image";
+        if (stub_placed) remove_module_stub(handle, stub.address, stub.original, stub.protect);
         sys::free_memory(handle, mailbox, kMailboxPageSize);
         sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
         sys::close(handle);
@@ -357,6 +584,13 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     image_size_ = image_size;
     mailbox_ = mailbox;
     ready_ = false;
+    start_ = start;
+    entry_ = entry;
+    in_module_ = stub_placed;
+    module_ = stub_placed ? stub.module : std::string();
+    stub_address_ = stub_placed ? stub.address : 0;
+    stub_original_ = stub_placed ? stub.original : std::vector<std::uint8_t>();
+    stub_protect_ = stub_placed ? stub.protect : 0;
     result_ = result;
 
     // Wait until the mailbox says the Luau state started and the built-in test
@@ -428,6 +662,13 @@ void InjectedPayload::remove() {
         image_size_ = 0;
         mailbox_ = 0;
         ready_ = false;
+        start_ = 0;
+        entry_ = 0;
+        in_module_ = false;
+        module_.clear();
+        stub_address_ = 0;
+        stub_original_.clear();
+        stub_protect_ = 0;
         return;
     }
 
@@ -445,18 +686,30 @@ void InjectedPayload::remove() {
         thread_ = nullptr;
     }
     if (ended) {
+        // Put the client's own bytes back where the start stub was written.
+        if (stub_address_ != 0) {
+            remove_module_stub(handle_, stub_address_, stub_original_, stub_protect_);
+        }
         if (mailbox_ != 0) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
         if (remote_ != 0 && image_size_ != 0) {
             sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
         }
     } else {
-        LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX",
+        LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX and its start "
+                 "stub in place",
                  static_cast<unsigned long long>(remote_));
     }
     mailbox_ = 0;
     remote_ = 0;
     image_size_ = 0;
     ready_ = false;
+    start_ = 0;
+    entry_ = 0;
+    in_module_ = false;
+    module_.clear();
+    stub_address_ = 0;
+    stub_original_.clear();
+    stub_protect_ = 0;
 
     sys::close(handle_);
     handle_ = nullptr;
