@@ -327,6 +327,9 @@ ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t module_base,
     api.health = offsets.health;
     api.max_health = offsets.max_health;
     api.walkspeed = offsets.walkspeed;
+    api.anchored = offsets.anchored;
+    api.jump_power = offsets.jump_power;
+    api.jump = offsets.jump;
     // The client's methods are RVAs from its module base, found by the
     // signature scan; 0 when no signature matched.
     if (offsets.destroy != 0) api.destroy = module_base + offsets.destroy;

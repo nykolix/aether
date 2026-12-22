@@ -40,8 +40,11 @@ typedef struct _AETHER_EXEC_API {
     int64_t health;       // 0x48
     int64_t max_health;   // 0x50
     int64_t walkspeed;    // 0x58
-    uint64_t destroy;      // 0x60  the client's Instance:Destroy (0: unknown)
-    uint64_t take_damage;  // 0x68  the client's Humanoid:TakeDamage (0: unknown)
+    int64_t anchored;      // 0x60  Part.Anchored (one byte)
+    int64_t jump_power;    // 0x68  Humanoid.JumpPower (one float)
+    int64_t jump;          // 0x70  Humanoid.Jump (one byte)
+    uint64_t destroy;      // 0x78  the client's Instance:Destroy (0: unknown)
+    uint64_t take_damage;  // 0x80  the client's Humanoid:TakeDamage (0: unknown)
 } AETHER_EXEC_API;
 
 typedef struct _AETHER_EXEC_MAILBOX {

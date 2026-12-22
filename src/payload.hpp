@@ -44,6 +44,9 @@ struct ExecApi {
     std::int64_t health = -1;
     std::int64_t max_health = -1;
     std::int64_t walkspeed = -1;
+    std::int64_t anchored = -1;    // Part.Anchored (one byte)
+    std::int64_t jump_power = -1;  // Humanoid.JumpPower (one float)
+    std::int64_t jump = -1;        // Humanoid.Jump (one byte)
     std::uint64_t destroy = 0;      // the client's Instance:Destroy
     std::uint64_t take_damage = 0;  // the client's Humanoid:TakeDamage
 };
