@@ -4,6 +4,8 @@
 #include <fstream>
 #include <iterator>
 
+#include "scrub.hpp"
+
 namespace aether {
 namespace {
 
@@ -98,10 +100,12 @@ bool load_default_profile(Offsets& out, std::string& version, std::wstring& path
         return load_profile(kDefaultProfile, out, version);
     }
     error.clear();
-    if (std::filesystem::exists(std::filesystem::path(kLegacyProfile), error) && !error) {
-        if (load_profile(kLegacyProfile, out, version)) {
+    // The legacy name is a scrubbed wide literal (see scrub.cpp).
+    const std::wstring legacy_name = unscrub_wide(kLegacyProfile);
+    if (std::filesystem::exists(std::filesystem::path(legacy_name), error) && !error) {
+        if (load_profile(legacy_name, out, version)) {
             legacy = true;
-            path = kLegacyProfile;
+            path = legacy_name;
             return true;
         }
     }

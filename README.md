@@ -240,7 +240,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   key (the section is made writable for the edit and restored), so a memory string
   scan of the loader does not find them; each use decodes them again (the log tag,
   the guard-name comparisons, the marker list), and `--stealth` prints how many
-  literals were scrubbed.
+  narrow and wide literals were scrubbed. The wide (UTF-16LE) literals of the
+  words are scrubbed too: a wide literal that contains one of the words is XORed
+  in place as a whole (from the wide NUL before it to the wide NUL after it), and
+  the uses that hold such a literal (`aether-exec.dll`, the legacy
+  `aether.offsets`) decode it with `unscrub_wide`.
 - `src/self_check.cpp` - the loader's own self-check, the reverse of the
   `--stealth` report: reads its own PEB image path and command line (and the
   console title), walks its own module list and lists names that contain a
@@ -251,7 +255,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   chunks) and in its heap (the process heap and the C runtime's own heap, both
   walked with `HeapLock` / `HeapWalk` up to 64 MiB, the hits kept in a fixed
   array so the walk allocates nothing), each hit recorded with where it was
-  found (image, file or heap); the `--stealth` report's `self-check` line shows
+  found (image, file or heap) and whether it is the narrow or the wide
+  (UTF-16LE) form of the word; the `--stealth` report's `self-check` line shows
   what a scan of the loader would see, or `unknown (...)` when the check could
   not run, with `file unknown (...)` or `heap unknown (...)` when that part
   could not be scanned. When the
@@ -460,10 +465,15 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     steady average. It compacts the loader's own heap, not the client's.
 17. **String scrubbing only hides whole literals in memory.** The scrubbing XORs
     exact literals ("aether", "executor", the guard names) in the loader's image,
-    not the file on disk, and not the same words inside longer strings (the usage
-    text and the report lines still contain them, so a substring scan can find
-    them there); the table in `scrub.cpp` holds the words XORed with a fixed key,
-    and the decoded copies exist only for the moment they are used.
+    not the file on disk, and not the same words inside longer narrow strings
+    (the usage text and the report lines still contain them, so a substring scan
+    can find them there); the table in `scrub.cpp` holds the words XORed with a
+    fixed key, and the decoded copies exist only for the moment they are used.
+    The wide (UTF-16LE) form is scrubbed too, but only in the lower-case
+    spellings of the words: a wide literal that contains one of them
+    (`aether-exec.dll`, the legacy `aether.offsets`) is XORed as a whole, while
+    a wide literal with another case (`Aether/0.1`, `AetherWindow`) is not
+    touched, and the decoded copy exists on the heap for the moment it is used.
 18. **The self-check is only what it reads.** It reports the loader's window title,
     PEB image path and command line, its module count and any module names
     containing a telltale word, its committed RWX pages, and the telltale strings
@@ -499,15 +509,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     and `NtQueryInformationProcess` calls are not counted in the session's
     counters. It is what the system's handle table shows at that moment, not
     proof of what an anti-cheat's scan does with it.
-22. **The string scan only matches the whole literals, where it looks.** The
+22. **The string scan only matches what it looks for, where it looks.** The
     image, file and heap scans search for the same placeholder words ("aether",
-    "executor", the guard names) as plain bytes, case-sensitive, so a different
-    case, a word inside a longer string, UTF-16 text or an obfuscated copy is
-    not matched; the image scan looks only at readable sections, the file scan
+    "executor", the guard names) as plain bytes and as their wide (UTF-16LE)
+    form, case-sensitive, so a different case or an obfuscated copy is not
+    matched (a wide hit is marked `wide`); the image scan looks only at readable sections, the file scan
     only at the first 128 MiB of the executable on disk, and the heap scan only
     at busy blocks of the process heap and the C runtime's heap (up to 64 MiB of
     them), so strings in other heaps, in mapped files or in memory the loader
-    never allocated are not seen. It stops at 16 hits per place and runs once at
+    never allocated are not seen. It stops at 16 hits per place (narrow and wide
+    together) and runs once at
     startup, before scripts, so strings created later are not scanned; and the
     report lists that it is a string scan of the loader's own process, not proof
     of what a YARA ruleset on the machine would match.
@@ -816,6 +827,19 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     left as it was, and the report's `disguise` line then does not list it.
     The neutral name's strings sit in the loader's image, where a string scan
     can still see them.
+44. **A wide literal is XORed as a whole, and only where it starts on a wide
+    boundary.** The wide scrub looks for the lower-case wide (UTF-16LE) form of
+    the words at even offsets in the loader's readable data sections, XORs the
+    whole wide literal around each hit (from the wide NUL before it, or the
+    section start, to the wide NUL after it) and decodes it at use with
+    `unscrub_wide`; a literal that is not NUL-terminated, a misaligned wide
+    string, another case (`Aether/0.1`, `AetherWindow`) or the wide copy in the
+    file on disk is not scrubbed, and a wide literal that is used without
+    decoding stays scrambled (the uses are the executor image name and the
+    legacy profile name). The wide count on the report's `scrubbed strings`
+    line is the number of wide literals XORed, next to the narrow literals; the
+    self-check's `wide` hits show what a wide string scan still finds (the file
+    on disk and any wide copy in the heap).
 
 ## Build
 
@@ -1109,7 +1133,8 @@ failed reads, since a read syscall is only issued after its regions have checked
 out as committed and accessible. The `anti-tamper markers` line lists the markers
 found in the client's module (with their RVAs) and how many were looked for, or
 `unknown (...)` when the module could not be scanned. The `scrubbed strings` line
-shows how many of the loader's own literals were XORed in its image. The
+shows how many narrow literals and how many wide (UTF-16LE) literals of the
+loader's own were XORed in its image. The
 `self-check` line is the reverse view, twice: `at startup: ...; at the report:
 ...`, what a scan of the loader's own process would see when the loader starts
 and what it would see when the report is printed (after the run's reads are
@@ -1120,7 +1145,8 @@ actually running from (the neutral-named copy when the loader re-executed to
 one), module count (and
 any module names containing a telltale word), RWX pages, and the telltale strings
 found with where each one was found (image with its RVA, file with its file
-offset, heap with its address) - or `unknown (...)` when the check could not
+offset, heap with its address) and `wide` when it was the wide (UTF-16LE) form
+of the word - or `unknown (...)` when the check could not
 run, plus `file unknown (...)` or `heap unknown (...)` when the executable or
 the heap could not be scanned (the re-check that cannot run says `unknown
 (...)`, never clear). The `client handles` line is what a handle-enumeration scan of the system

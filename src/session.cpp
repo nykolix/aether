@@ -955,8 +955,9 @@ void StealthSession::print_report() {
                 disguise_.empty() ? "none" : disguise_.c_str());
     report_print("  anti-tamper markers : %s\n",
                 markers_report_.empty() ? "unknown (not scanned)" : markers_report_.c_str());
-    report_print("  scrubbed strings     : %zu literals XORed in the loader's own image\n",
-                scrubbed_count());
+    report_print("  scrubbed strings     : %zu narrow literals and %zu wide literals XORed in the "
+                "loader's own image\n",
+                scrubbed_count(), scrubbed_wide_count());
     report_print("  self-check           : at startup: %s; at the report: %s\n",
                 self_check_.empty() ? "unknown (not run)" : self_check_.c_str(),
                 self_check_summary(recheck).c_str());

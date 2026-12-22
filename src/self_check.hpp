@@ -7,12 +7,13 @@ namespace aether {
 // What an anti-cheat-like scan of the loader's own process would see: its window
 // title, PEB image path and command line, module names, RWX pages, and the
 // telltale strings a YARA-style scan would match in its image, its executable
-// file on disk and its heap.
+// file on disk and its heap (the narrow text and its wide UTF-16LE form).
 struct SelfCheck {
     struct StringHit {
         std::string word;
         std::string where;        // "image", "file" or "heap"
         std::uintptr_t offset = 0;  // RVA in the image, file offset, or heap address
+        bool wide = false;          // found as the wide (UTF-16LE) form of the word
     };
 
     bool known = false;  // false: the check could not run

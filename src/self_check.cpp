@@ -68,6 +68,18 @@ bool contains_telltale(std::string_view text) {
     return false;
 }
 
+// The wide (UTF-16LE) bytes of a telltale word: each character followed by a
+// zero byte, so a wide string scan for the word matches this.
+std::vector<unsigned char> wide_bytes(const std::string& text) {
+    std::vector<unsigned char> pattern;
+    pattern.reserve(text.size() * 2);
+    for (const char c : text) {
+        pattern.push_back(static_cast<unsigned char>(c));
+        pattern.push_back(0);
+    }
+    return pattern;
+}
+
 void read_unicode(const unsigned char* base, std::wstring& out) {
     const auto* text = reinterpret_cast<const UnicodeString*>(base);
     if (text->buffer == nullptr || text->length == 0 || text->length >= 4096) return;
@@ -142,6 +154,33 @@ void check_strings(SelfCheck& out) {
             }
         }
     }
+
+    // The wide (UTF-16LE) form of the same words.
+    section = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections && collected < kMaxStringHits;
+         ++i, ++section) {
+        if ((section->Characteristics & IMAGE_SCN_MEM_READ) == 0) continue;
+        const std::size_t length = section->Misc.VirtualSize;
+        const unsigned char* base = module + section->VirtualAddress;
+        for (const std::string_view word : kTelltale) {
+            if (collected >= kMaxStringHits) return;
+            const std::string text = unscrub(word);
+            const std::vector<unsigned char> pattern = wide_bytes(text);
+            if (pattern.empty() || pattern.size() > length) continue;
+            for (std::size_t at = 0; at + pattern.size() <= length && collected < kMaxStringHits;
+                 ++at) {
+                if (std::memcmp(base + at, pattern.data(), pattern.size()) != 0) continue;
+                SelfCheck::StringHit hit;
+                hit.word = text;
+                hit.where = "image";
+                hit.offset = static_cast<std::uintptr_t>(section->VirtualAddress) + at;
+                hit.wide = true;
+                out.string_hits.push_back(hit);
+                ++collected;
+                at += pattern.size() - 1;
+            }
+        }
+    }
 }
 
 // The loader's executable file on disk: what a YARA-style file scan would match.
@@ -196,6 +235,25 @@ void check_file_strings(SelfCheck& out) {
             at += text.size() - 1;
         }
     }
+    // The wide (UTF-16LE) form of the same words.
+    for (const std::string_view word : kTelltale) {
+        if (collected >= kMaxStringHits) break;
+        const std::string text = unscrub(word);
+        const std::vector<unsigned char> pattern = wide_bytes(text);
+        if (pattern.empty() || pattern.size() > data.size()) continue;
+        for (std::size_t at = 0; at + pattern.size() <= data.size() && collected < kMaxStringHits;
+             ++at) {
+            if (std::memcmp(data.data() + at, pattern.data(), pattern.size()) != 0) continue;
+            SelfCheck::StringHit hit;
+            hit.word = text;
+            hit.where = "file";
+            hit.offset = at;
+            hit.wide = true;
+            out.string_hits.push_back(hit);
+            ++collected;
+            at += pattern.size() - 1;
+        }
+    }
     out.file_scanned = true;
 }
 
@@ -204,10 +262,12 @@ void check_file_strings(SelfCheck& out) {
 struct RawHeapHit {
     std::size_t word = 0;  // index into kTelltale
     std::uintptr_t address = 0;
+    bool wide = false;     // found as the wide (UTF-16LE) form of the word
 };
 
 void scan_heap_block(const unsigned char* data, std::size_t size, const std::string* words,
-                     RawHeapHit* hits, std::size_t& count) {
+                     const std::vector<unsigned char>* wide_words, RawHeapHit* hits,
+                     std::size_t& count) {
     for (std::size_t w = 0; w < kTelltaleCount && count < kMaxStringHits; ++w) {
         const std::string& text = words[w];
         if (text.empty() || text.size() > size) continue;
@@ -215,8 +275,21 @@ void scan_heap_block(const unsigned char* data, std::size_t size, const std::str
             if (std::memcmp(data + at, text.data(), text.size()) != 0) continue;
             hits[count].word = w;
             hits[count].address = reinterpret_cast<std::uintptr_t>(data + at);
+            hits[count].wide = false;
             ++count;
             at += text.size() - 1;
+        }
+    }
+    for (std::size_t w = 0; w < kTelltaleCount && count < kMaxStringHits; ++w) {
+        const std::vector<unsigned char>& pattern = wide_words[w];
+        if (pattern.empty() || pattern.size() > size) continue;
+        for (std::size_t at = 0; at + pattern.size() <= size && count < kMaxStringHits; ++at) {
+            if (std::memcmp(data + at, pattern.data(), pattern.size()) != 0) continue;
+            hits[count].word = w;
+            hits[count].address = reinterpret_cast<std::uintptr_t>(data + at);
+            hits[count].wide = true;
+            ++count;
+            at += pattern.size() - 1;
         }
     }
 }
@@ -225,7 +298,11 @@ void scan_heap_block(const unsigned char* data, std::size_t size, const std::str
 // process heap and the C runtime's own heap.
 void check_heap_strings(SelfCheck& out) {
     std::string words[kTelltaleCount];
-    for (std::size_t i = 0; i < kTelltaleCount; ++i) words[i] = unscrub(kTelltale[i]);
+    std::vector<unsigned char> wide_words[kTelltaleCount];
+    for (std::size_t i = 0; i < kTelltaleCount; ++i) {
+        words[i] = unscrub(kTelltale[i]);
+        wide_words[i] = wide_bytes(words[i]);
+    }
 
     RawHeapHit hits[kMaxStringHits];
     std::size_t hit_count = 0;
@@ -252,8 +329,8 @@ void check_heap_strings(SelfCheck& out) {
                 entry.cbData > 0) {
                 const std::size_t room = kMaxHeapBytes - scanned;
                 const std::size_t take = (std::min)(static_cast<std::size_t>(entry.cbData), room);
-                scan_heap_block(static_cast<const unsigned char*>(entry.lpData), take, words, hits,
-                                hit_count);
+                scan_heap_block(static_cast<const unsigned char*>(entry.lpData), take, words,
+                                wide_words, hits, hit_count);
                 scanned += take;
             }
             ok = HeapWalk(heap, &entry);
@@ -272,6 +349,7 @@ void check_heap_strings(SelfCheck& out) {
         hit.word = words[hits[i].word];
         hit.where = "heap";
         hit.offset = hits[i].address;
+        hit.wide = hits[i].wide;
         out.string_hits.push_back(hit);
     }
 }
@@ -349,7 +427,8 @@ std::string self_check_summary(const SelfCheck& check) {
         text += std::to_string(check.string_hits.size()) + " telltale string(s):";
         for (std::size_t i = 0; i < check.string_hits.size() && i < 4; ++i) {
             char offset[64];
-            std::snprintf(offset, sizeof(offset), " %s 0x%llX",
+            std::snprintf(offset, sizeof(offset), " %s%s 0x%llX",
+                          check.string_hits[i].wide ? "wide " : "",
                           check.string_hits[i].where.c_str(),
                           static_cast<unsigned long long>(check.string_hits[i].offset));
             text += " \"" + check.string_hits[i].word + "\"" + offset;

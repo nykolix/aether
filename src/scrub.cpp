@@ -20,6 +20,7 @@ constexpr unsigned char kWords[kWordCount][kMaxWord + 1] = {
 };
 
 std::size_t g_scrubbed = 0;
+std::size_t g_scrubbed_wide = 0;
 
 std::string word_text(std::size_t index) {
     if (index >= kWordCount) return {};
@@ -65,6 +66,45 @@ std::size_t scrub_range(unsigned char* base, std::size_t length, unsigned char k
     return scrubbed;
 }
 
+// The wide (UTF-16LE) bytes of a word: each character followed by a zero byte.
+std::vector<unsigned char> wide_pattern(const std::string& word) {
+    std::vector<unsigned char> pattern;
+    pattern.reserve(word.size() * 2);
+    for (const char c : word) {
+        pattern.push_back(static_cast<unsigned char>(c));
+        pattern.push_back(0);
+    }
+    return pattern;
+}
+
+// Finds the wide (UTF-16LE) literals that contain a telltale word and XORs the
+// whole literal (from the wide NUL before it, or the section start, to the wide
+// NUL after it) in place with `key`, so a wide string scan does not find the
+// word and `unscrub_wide` decodes the literal as a whole.
+std::size_t scrub_wide_range(unsigned char* base, std::size_t length, unsigned char key) {
+    std::size_t scrubbed = 0;
+    for (std::size_t w = 0; w < kWordCount; ++w) {
+        const std::string word = word_text(w);
+        if (word.size() < 3) continue;
+        const std::vector<unsigned char> pattern = wide_pattern(word);
+        if (pattern.size() > length) continue;
+        for (std::size_t i = 0; i + pattern.size() <= length; i += 2) {
+            if (std::memcmp(base + i, pattern.data(), pattern.size()) != 0) continue;
+            std::size_t start = i;
+            while (start >= 2 && (base[start - 2] != 0 || base[start - 1] != 0)) start -= 2;
+            std::size_t end = i + pattern.size();
+            while (end + 1 < length && (base[end] != 0 || base[end + 1] != 0)) end += 2;
+            for (std::size_t k = start; k < end; ++k) {
+                base[k] = static_cast<unsigned char>(base[k]) ^ key;
+            }
+            ++scrubbed;
+            // Continue at the wide NUL that ends the literal.
+            if (end >= 2) i = end - 2;
+        }
+    }
+    return scrubbed;
+}
+
 }  // namespace
 
 std::string unscrub(std::string_view text) {
@@ -74,6 +114,35 @@ std::string unscrub(std::string_view text) {
         decoded[i] = static_cast<char>(static_cast<unsigned char>(text[i]) ^ key);
     }
     return is_telltale_word(decoded) ? decoded : std::string(text);
+}
+
+std::wstring unscrub_wide(std::wstring_view text) {
+    const unsigned char key = runtime_key();
+    std::wstring decoded(text.size(), L'\0');
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned int value = static_cast<unsigned int>(text[i]) & 0xFFFFu;
+        const unsigned int low = (value & 0xFFu) ^ key;
+        const unsigned int high = ((value >> 8) & 0xFFu) ^ key;
+        decoded[i] = static_cast<wchar_t>((high << 8) | low);
+    }
+    // A scrubbed wide literal decodes to text that contains one of the words;
+    // a literal that was not scrubbed decodes to something else.
+    for (std::size_t w = 0; w < kWordCount; ++w) {
+        const std::string word = word_text(w);
+        if (word.empty() || word.size() > decoded.size()) continue;
+        for (std::size_t i = 0; i + word.size() <= decoded.size(); ++i) {
+            bool match = true;
+            for (std::size_t j = 0; j < word.size(); ++j) {
+                if (decoded[i + j] !=
+                    static_cast<wchar_t>(static_cast<unsigned char>(word[j]))) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return decoded;
+        }
+    }
+    return std::wstring(text);
 }
 
 std::size_t scrub_image() {
@@ -86,6 +155,7 @@ std::size_t scrub_image() {
 
     const unsigned char key = runtime_key();
     std::size_t scrubbed = 0;
+    std::size_t scrubbed_wide = 0;
 
     const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
@@ -99,16 +169,22 @@ std::size_t scrub_image() {
         DWORD old_protect = 0;
         if (!VirtualProtect(base, length, PAGE_READWRITE, &old_protect)) continue;
         scrubbed += scrub_range(base, length, key);
+        scrubbed_wide += scrub_wide_range(base, length, key);
         DWORD ignored = 0;
         VirtualProtect(base, length, old_protect, &ignored);
     }
 
     g_scrubbed = scrubbed;
-    return scrubbed;
+    g_scrubbed_wide = scrubbed_wide;
+    return scrubbed + scrubbed_wide;
 }
 
 std::size_t scrubbed_count() {
     return g_scrubbed;
+}
+
+std::size_t scrubbed_wide_count() {
+    return g_scrubbed_wide;
 }
 
 }  // namespace aether

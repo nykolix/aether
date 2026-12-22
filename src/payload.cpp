@@ -6,6 +6,7 @@
 #include <fstream>
 #include <vector>
 
+#include "scrub.hpp"
 #include "syscall.hpp"
 
 namespace aether {
@@ -349,7 +350,8 @@ bool load_exec_image(std::vector<std::uint8_t>& image, std::string& path_out, st
         return false;
     }
     std::filesystem::path path(std::wstring(module_path, length));
-    path = path.parent_path() / L"aether-exec.dll";
+    // The image's file name is a scrubbed wide literal (see scrub.cpp).
+    path = path.parent_path() / std::filesystem::path(unscrub_wide(L"aether-exec.dll"));
     path_out = wide_to_utf8(path.wstring());
 
     std::ifstream stream(path, std::ios::binary);

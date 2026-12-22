@@ -5,6 +5,7 @@
 #include "log.hpp"
 #include "profile.hpp"
 #include "reexec.hpp"
+#include "scrub.hpp"
 #include "syscall.hpp"
 
 namespace aether {
@@ -208,8 +209,10 @@ std::string audit_profile(const AuditFacts& facts) {
     const bool runtime_exists =
         std::filesystem::exists(std::filesystem::path(kDefaultProfile), error) && !error;
     error.clear();
+    // The legacy name is a scrubbed wide literal (see scrub.cpp).
     const bool legacy_exists =
-        std::filesystem::exists(std::filesystem::path(kLegacyProfile), error) && !error;
+        std::filesystem::exists(std::filesystem::path(unscrub_wide(kLegacyProfile)), error) &&
+        !error;
     if (facts.profile_loaded) {
         const std::string path = facts.profile_path.empty() ? "unknown" : facts.profile_path;
         std::string text = "visible (the profile file \"" + path + "\" was loaded";
