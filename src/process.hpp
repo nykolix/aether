@@ -109,10 +109,12 @@ public:
     void set_integrity_reapply(std::uint64_t reapplied, std::string_view report) const {
         session_.set_integrity_reapply(reapplied, report);
     }
-    // How many times the mailbox was cleared after an answer was read; the
-    // --stealth report shows it.
-    void set_mailbox_clears(std::uint64_t clears) const {
-        session_.set_mailbox_clears(clears);
+    // How many times the mailbox was cleared after an answer was read, whether
+    // the whole mailbox page was zeroed before it was freed (the final wipe)
+    // and why that wipe failed or did not run; the --stealth report shows them.
+    void set_mailbox_clears(std::uint64_t clears, bool wiped,
+                             std::string_view wipe_detail) const {
+        session_.set_mailbox_clears(clears, wiped, wipe_detail);
     }
     // The live in-client activity for the dashboard: the writes the executor's
     // thread made, that thread's id, the client method calls, the loops

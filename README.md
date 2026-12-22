@@ -105,12 +105,18 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   removes it before the loader exits
   (`NtFreeVirtualMemory` after the executor's thread has ended, and the original
   bytes put back at the stub and at every patched check site; the removal opens
-  one write handle for these writes and closes it at the end). After a script's
+  one write handle for these writes, the final wipe included, and closes it at
+  the end). After a script's
   answer (its prints and error) is read, or a loop's last prints once the loop
   has ended, the mailbox's script, output and error areas are overwritten with
   zeros and script_length and output_length reset through a write handle opened
   for that clear and closed right after, so script text and prints do not stay
   in the client's memory; a clear that fails is logged and the run goes on.
+  When the payload is removed, the whole mailbox page (the header's magic and
+  counters, the error, output and script areas, the write API block and the
+  loop slots) is overwritten with zeros through the removal's write handle
+  right before it is freed, so a memory scan during the removal sees no mailbox
+  magic; a wipe that fails is logged and the run goes on.
   Otherwise the loader stays external and read-only (no thread, no memory writes)
   and logs why.
 - `src/integrity.cpp` - patching the anti-tamper's integrity checks: finds its
@@ -712,7 +718,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     opened for that clear and closed right after; the header's magic, request id,
     request state, writes, calls, thread id, the API block and the loop flag
     stay as they are, so the page still carries the mailbox's magic and the last
-    counters. The clear is five writes, so a scan taken during it can see a
+    counters until the final wipe before the payload is removed. The clear is
+    five writes, so a scan taken during it can see a
     half-cleared page; a clear that fails (a handle or a write error) is logged,
     is not counted, and leaves the mailbox as it was. A loop's mailbox is only
     cleared once the loop has ended (it returned or failed); a loop that the
@@ -850,6 +857,19 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     in the report, and the report only names the file that was used; the draw
     uses the loader's own seeded random so two runs can still pick the same
     start, and the name a copy runs under is still one of the same nine names.
+46. **The final wipe zeroes the page in one write, after the thread has ended.**
+    The whole mailbox page (32 KiB: the header's magic and counters, the error,
+    output and script areas, the write API block and the loop slots) is
+    overwritten with zeros through the removal's write handle right before the
+    page is freed, so the page carries no mailbox magic from that write until
+    it is freed. The wipe runs only after the executor's thread has ended: a
+    thread that did not end leaves the page as it was, a removal whose write
+    handle could not be opened does not wipe either, and the wipe is one
+    `NtWriteVirtualMemory` call, so a scan taken during the write can still see
+    a half-wiped page. A wipe that fails (a write error) is logged and the page
+    is freed as it was; the report's `mailbox` line says whether the final wipe
+    ran, failed, or did not run (its thread did not end, or no mailbox was
+    mapped), and the clears before it are still counted as before.
 
 ## Build
 
@@ -967,7 +987,10 @@ the `injected scripts` line shows how many scripts were sent to the in-client
 executor, the bytes written into its mailbox, the bytes read back, and the last
 error (or `none`); the `mailbox` line shows how many times the mailbox was
 cleared after an answer was read (its script, output and error zeroed and the two
-lengths reset), or that it was not cleared (no answer was read).
+lengths reset), or that it was not cleared (no answer was read), and the final
+wipe: the whole mailbox page zeroed before it was freed, not done (with why:
+its thread did not end, the removal's write handle could not be opened, or the
+write failed), or none when no executor mailbox was mapped.
 
 With the executor running, `--script` files are sent to it instead of running in
 the loader's own Lua host: each script is written into the mailbox with a new

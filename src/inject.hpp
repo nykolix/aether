@@ -120,6 +120,11 @@ public:
     // How many times the mailbox was cleared after an answer was read (its
     // script, output and error zeroed); the --stealth report shows it.
     std::uint64_t mailbox_clears() const { return mailbox_clears_; }
+    // The whole mailbox page was zeroed right before it was freed (the final
+    // wipe); the --stealth report's mailbox line shows it, and
+    // `mailbox_wipe_detail` says why the final wipe failed or did not run.
+    bool mailbox_wiped() const { return mailbox_wiped_; }
+    std::string_view mailbox_wipe_detail() const { return mailbox_wipe_detail_; }
 
     // Sends a script to the in-client executor and waits for its answer with the
     // same request id: `out.output` (in result()) gets what it printed, and
@@ -192,6 +197,12 @@ private:
     // output_length are reset, through a write handle opened for this write
     // and closed right after. A clear that fails is logged.
     bool clear_mailbox();
+    // Overwrites the whole mailbox page (the header's magic and counters, the
+    // error, output and script areas, the write API block and the loop slots)
+    // with zeros right before it is freed, through the removal's write
+    // handle, so a memory scan during the removal sees no mailbox magic. A
+    // wipe that fails is logged and the run goes on.
+    bool wipe_mailbox_page();
     // Overwrites the mapped image's DOS and NT headers (its first page) with
     // zeros once the executor's thread reported ready: a write handle is opened
     // for this write and closed right after. A failed zeroing is logged and
@@ -226,6 +237,8 @@ private:
     std::uint32_t client_thread_ = 0;  // the executor thread's id inside the client
     std::uint32_t calls_ = 0;          // client method calls the executor's thread made
     std::uint64_t mailbox_clears_ = 0;  // mailbox clears after the answer was read
+    bool mailbox_wiped_ = false;       // the whole mailbox page was zeroed before it was freed
+    std::string mailbox_wipe_detail_;  // why the final wipe failed or did not run
     std::string last_error_;
     std::vector<LoopState> loops_;  // every loop started (for the report)
 };

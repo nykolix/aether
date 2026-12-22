@@ -585,6 +585,30 @@ bool InjectedPayload::clear_mailbox() {
     return true;
 }
 
+bool InjectedPayload::wipe_mailbox_page() {
+    if (handle_ == nullptr || mailbox_ == 0) {
+        mailbox_wiped_ = false;
+        mailbox_wipe_detail_ = "no write handle was open for it";
+        LOG_WARN("mailbox: the final wipe failed (no write handle was open); the run goes on");
+        return false;
+    }
+    // The whole mailbox page: the header's magic and counters, the error,
+    // output and script areas, the write API block and the loop slots.
+    const std::vector<char> zeros(kMailboxPageSize, '\0');
+    std::size_t written = 0;
+    if (sys::write_memory(handle_, mailbox_, zeros.data(), zeros.size(), &written) < 0 ||
+        written != zeros.size()) {
+        mailbox_wiped_ = false;
+        mailbox_wipe_detail_ = "the write failed (NtWriteVirtualMemory)";
+        LOG_WARN("mailbox: the final wipe failed (NtWriteVirtualMemory); the page was freed as "
+                 "it was and the run goes on");
+        return false;
+    }
+    mailbox_wiped_ = true;
+    mailbox_wipe_detail_.clear();
+    return true;
+}
+
 void InjectedPayload::zero_image_headers() {
     if (remote_ == 0 || image_size_ == 0) return;
     // The mapped image's first page holds its DOS and NT headers; the image's
@@ -1053,17 +1077,23 @@ void InjectedPayload::remove() {
         client_thread_ = 0;
         calls_ = 0;
         mailbox_clears_ = 0;
+        mailbox_wiped_ = false;
+        mailbox_wipe_detail_.clear();
         loops_.clear();
         return;
     }
 
-    // The removal's writes (stop flag, restored bytes, freed pages) go through
-    // a write handle opened for this and closed at the end.
+    // The removal's writes (stop flag, restored bytes, the final mailbox wipe
+    // and the freed pages) go through a write handle opened for this and
+    // closed at the end.
     std::string open_error;
     if (!open_write(open_error)) {
         LOG_WARN("executor: %s; leaving its image at 0x%llX, its start stub and its patched "
                  "check sites in place",
                  open_error.c_str(), static_cast<unsigned long long>(remote_));
+        mailbox_wiped_ = false;
+        mailbox_wipe_detail_ =
+            "the removal's write handle could not be opened, so the page was left as it was";
         if (thread_ != nullptr) {
             sys::close(thread_);
             thread_ = nullptr;
@@ -1089,7 +1119,13 @@ void InjectedPayload::remove() {
             if (stub_address_ != 0) {
                 remove_module_stub(handle_, stub_address_, stub_original_, stub_protect_);
             }
-            if (mailbox_ != 0) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
+            if (mailbox_ != 0) {
+                // The final wipe: zero the whole mailbox page right before it
+                // is freed, so a memory scan during the removal sees no
+                // mailbox magic.
+                wipe_mailbox_page();
+                sys::free_memory(handle_, mailbox_, kMailboxPageSize);
+            }
             if (remote_ != 0 && image_size_ != 0) {
                 sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
             }
@@ -1097,6 +1133,9 @@ void InjectedPayload::remove() {
             LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX, its start "
                      "stub and its patched check sites in place",
                      static_cast<unsigned long long>(remote_));
+            mailbox_wiped_ = false;
+            mailbox_wipe_detail_ =
+                "its thread did not end, so the mailbox page was left in place";
         }
         close_write();
     }

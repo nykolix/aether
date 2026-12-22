@@ -398,6 +398,7 @@ int wmain(int argc, wchar_t** argv) {
         // and the global stop flag); mark them stopped before the payload's
         // fields are cleared.
         if (payload.any_loop_running()) payload.stop_loops();
+        const std::uint64_t mailbox_clears = payload.mailbox_clears();
         if (options.stealth) {
             process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
                                          payload.any_loop_running(), payload.any_loop_stopped());
@@ -410,7 +411,6 @@ int wmain(int argc, wchar_t** argv) {
             process.set_integrity_reapply(
                 payload.integrity_reapplied(),
                 aether::integrity_reapply_summary(payload.integrity(), holding));
-            process.set_mailbox_clears(payload.mailbox_clears());
             // The --audit checklist: the mapped image, the thread and the check
             // sites are sampled now, before the payload is removed and its
             // originals put back.
@@ -435,7 +435,13 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
         payload.remove();   // remove the payload before the loader exits
-        if (options.stealth) process.print_report();
+        if (options.stealth) {
+            // The mailbox's clears and its final wipe (the whole page zeroed
+            // before it was freed) are known after the removal.
+            process.set_mailbox_clears(mailbox_clears, payload.mailbox_wiped(),
+                                         payload.mailbox_wipe_detail());
+            process.print_report();
+        }
         aether::close_report_file();
         return code;
     };

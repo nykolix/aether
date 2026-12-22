@@ -388,8 +388,11 @@ void StealthSession::set_integrity_reapply(std::uint64_t reapplied, std::string_
     integrity_reapply_.assign(report.data(), report.size());
 }
 
-void StealthSession::set_mailbox_clears(std::uint64_t clears) {
+void StealthSession::set_mailbox_clears(std::uint64_t clears, bool wiped,
+                                         std::string_view wipe_detail) {
     mailbox_clears_ = clears;
+    mailbox_wiped_ = wiped;
+    mailbox_wipe_detail_.assign(wipe_detail.data(), wipe_detail.size());
 }
 
 void StealthSession::collect_decoy_regions() {
@@ -919,12 +922,23 @@ void StealthSession::print_report() {
                 static_cast<unsigned long long>(s.script_bytes_sent),
                 static_cast<unsigned long long>(s.script_bytes_back),
                 injection_last_error_.empty() ? "none" : injection_last_error_.c_str());
+    // The mailbox line: the clears after answers were read, and the final wipe
+    // of the whole page before it was freed.
+    std::string mailbox_wipe;
+    if (mailbox_wiped_) {
+        mailbox_wipe = "final wipe: the whole mailbox page was zeroed before it was freed";
+    } else if (!mailbox_wipe_detail_.empty()) {
+        mailbox_wipe = "final wipe: not done (" + mailbox_wipe_detail_ + ")";
+    } else {
+        mailbox_wipe = "final wipe: none (no executor mailbox was mapped)";
+    }
     if (mailbox_clears_ == 0) {
-        report_print("  mailbox               : not cleared (no answer was read)\n");
+        report_print("  mailbox               : not cleared (no answer was read); %s\n",
+                    mailbox_wipe.c_str());
     } else {
         report_print("  mailbox               : %llu clears (script, output and error zeroed and their "
-                    "lengths reset after the answer was read)\n",
-                    static_cast<unsigned long long>(mailbox_clears_));
+                    "lengths reset after the answer was read); %s\n",
+                    static_cast<unsigned long long>(mailbox_clears_), mailbox_wipe.c_str());
     }
     if (client_thread_ != 0) {
         report_print("  in-client writes      : %llu writes by the client thread %u (the executor "
