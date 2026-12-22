@@ -117,23 +117,50 @@ public:
     std::uint64_t bytes_back() const { return bytes_back_; }
     std::string_view last_error() const { return last_error_; }
 
-    // Starts `script` as a background loop in the in-client executor: it is
-    // written like a script with the loop flag and a new request id, and this
-    // returns at once instead of waiting for it to return. poll_loop shows its
-    // prints and write count while it keeps running; stop_loop marks it stopped
-    // (the executor's thread is stopped when the payload is removed, at exit or
-    // when the user asks).
-    bool start_loop(std::string_view script, const ExecApi& api, std::string& error);
-    // Polls the running loop through `process`: `printed` gets the new prints,
-    // `writes` its write count, and `finished` is true once it ended (with
-    // `error` saying why, once, when it failed).
-    bool poll_loop(const Process& process, std::string& printed, std::uint64_t& writes,
-                   bool& finished, std::string& error);
-    void stop_loop();
-    bool loop_running() const { return loop_active_; }
-    std::uint32_t loops_started() const { return loops_started_; }
-    std::uint64_t loop_writes() const { return loop_writes_; }
-    bool loop_stopped() const { return loop_stopped_; }
+    // One background loop in the client: its request slot in the mailbox, its
+    // request id, its prints shown so far, its write count and its state
+    // (running, stopped by the loader, or failed with its error).
+    struct LoopState {
+        std::uint32_t slot = 0;
+        std::uint32_t request_id = 0;
+        std::size_t printed = 0;
+        std::uint64_t writes = 0;
+        bool running = true;   // the poll still checks it (it has not ended yet)
+        bool failed = false;   // ended with an error (or failed to start)
+        bool stopped = false;  // stopped by the loader
+        std::string error;
+    };
+    // What one poll of the loops found for one loop: its new prints, its write
+    // count and whether it ended (with its error, once).
+    struct LoopUpdate {
+        std::uint32_t slot = 0;
+        std::uint32_t request_id = 0;
+        std::string printed;
+        std::uint64_t writes = 0;
+        bool finished = false;
+        std::string error;
+    };
+
+    // Starts `script` as a background loop in the in-client executor: it picks
+    // a free slot in the mailbox (four loops at most), writes the script with
+    // the loop's own request id and waits until the executor has taken it. Each
+    // loop has its own request slot in the mailbox (request id, prints, write
+    // count, loop state and error).
+    bool start_loop(const Process& process, std::string_view script, const ExecApi& api,
+                    std::string& error);
+    // Polls every running loop through `process`: each loop's new prints, its
+    // write count and whether it ended (with its error, once) go to `updates`.
+    void poll_loops(const Process& process, std::vector<LoopUpdate>& updates);
+    // Stops every running loop: each slot's stop flag is written (through a
+    // write handle opened for this and closed right after) and the loops are
+    // marked stopped (the executor's thread is stopped when the payload is
+    // removed, at exit or when the user asks).
+    void stop_loops();
+    const std::vector<LoopState>& loops() const { return loops_; }
+    std::uint32_t loops_started() const { return static_cast<std::uint32_t>(loops_.size()); }
+    std::uint64_t loop_writes() const;
+    bool any_loop_running() const;
+    bool any_loop_stopped() const;
 
 private:
     // Opens a write handle to the client for one write burst: only
@@ -175,13 +202,11 @@ private:
     std::uint32_t calls_ = 0;          // client method calls the executor's thread made
     std::uint64_t mailbox_clears_ = 0;  // mailbox clears after the answer was read
     std::string last_error_;
-    std::uint32_t loop_id_ = 0;         // the running loop's request id
-    std::size_t loop_printed_ = 0;      // how much of its output was shown
-    std::uint64_t loop_base_writes_ = 0;  // the write count when the loop started
-    std::uint64_t loop_writes_ = 0;     // writes the loop made
-    std::uint32_t loops_started_ = 0;
-    bool loop_active_ = false;
-    bool loop_stopped_ = false;
+    std::vector<LoopState> loops_;  // every loop started (for the report)
 };
+
+// One line for the --stealth report: each loop's started/stopped state and
+// writes separately, and the total loops, or that none was started.
+std::string loops_summary(const std::vector<InjectedPayload::LoopState>& loops);
 
 }  // namespace aether

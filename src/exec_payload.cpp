@@ -35,10 +35,49 @@ namespace {
 AETHER_EXEC_MAILBOX* g_mailbox = nullptr;
 lua_State* g_state = nullptr;
 ULONGLONG g_wake_ms = 0;
-lua_State* g_loop_co = nullptr;
-int g_loop_ref = 0;
-bool g_loop_active = false;
-ULONGLONG g_loop_resumed_at = 0;
+
+// The loop slots: each running loop has its own coroutine, its wake time and
+// its slot in the mailbox (request id, prints, write count, loop state and
+// error).
+constexpr int kLoopSlots = static_cast<int>(AETHER_EXEC_LOOP_SLOTS);
+lua_State* g_slot_co[kLoopSlots] = {};
+int g_slot_ref[kLoopSlots] = {};
+ULONGLONG g_slot_wake[kLoopSlots] = {};
+ULONGLONG g_slot_resumed_at[kLoopSlots] = {};
+bool g_slot_running[kLoopSlots] = {};
+
+// Where the currently running script's prints, error and state go: the
+// mailbox's script request (slot -1) or the loop slot being resumed.
+int g_active_slot = -1;
+char* g_output = nullptr;
+std::size_t g_output_room = 0;
+std::uint32_t* g_output_length = nullptr;
+char* g_error = nullptr;
+std::size_t g_error_room = 0;
+std::uint32_t* g_request_state = nullptr;
+
+void use_mailbox_target() {
+    if (g_mailbox == nullptr) return;
+    g_active_slot = -1;
+    g_output = g_mailbox->output;
+    g_output_room = sizeof(g_mailbox->output);
+    g_output_length = &g_mailbox->output_length;
+    g_error = g_mailbox->error;
+    g_error_room = sizeof(g_mailbox->error);
+    g_request_state = &g_mailbox->request_state;
+}
+
+void use_slot_target(int slot) {
+    if (g_mailbox == nullptr) return;
+    AETHER_EXEC_LOOP_SLOT& s = g_mailbox->loops[slot];
+    g_active_slot = slot;
+    g_output = s.output;
+    g_output_room = sizeof(s.output);
+    g_output_length = &s.output_length;
+    g_error = s.error;
+    g_error_room = sizeof(s.error);
+    g_request_state = &s.request_state;
+}
 
 // The metatable's name: a neutral "Instance" (a telltale name would be a
 // string left in the client's memory).
@@ -81,7 +120,12 @@ bool safe_write(std::uintptr_t address, const void* data, std::size_t size) {
 const AETHER_EXEC_API& api() { return g_mailbox->api; }
 
 void note_write() {
-    if (g_mailbox != nullptr) ++g_mailbox->writes;
+    if (g_mailbox == nullptr) return;
+    ++g_mailbox->writes;
+    // A loop's writes are counted in its slot as well.
+    if (g_active_slot >= 0 && g_active_slot < kLoopSlots) {
+        ++g_mailbox->loops[g_active_slot].writes;
+    }
 }
 
 void note_call() {
@@ -736,13 +780,13 @@ int x_instance_new(lua_State* L) {
 // --- the rest of the API ------------------------------------------------------
 
 void append_output(const char* text, std::size_t length) {
-    if (g_mailbox == nullptr || text == nullptr || length == 0) return;
-    const std::size_t room = sizeof(g_mailbox->output) - 1 - g_mailbox->output_length;
+    if (g_mailbox == nullptr || g_output == nullptr || text == nullptr || length == 0) return;
+    const std::size_t room = g_output_room - 1 - *g_output_length;
     if (room == 0) return;
     const std::size_t take = length < room ? length : room;
-    std::memcpy(g_mailbox->output + g_mailbox->output_length, text, take);
-    g_mailbox->output_length += static_cast<std::uint32_t>(take);
-    g_mailbox->output[g_mailbox->output_length] = '\0';
+    std::memcpy(g_output + *g_output_length, text, take);
+    *g_output_length += static_cast<std::uint32_t>(take);
+    g_output[*g_output_length] = '\0';
 }
 
 void append_text(const char* text) {
@@ -750,18 +794,18 @@ void append_text(const char* text) {
 }
 
 void copy_error(const char* text) {
-    if (g_mailbox == nullptr || text == nullptr) return;
+    if (g_mailbox == nullptr || g_error == nullptr || text == nullptr) return;
     const std::size_t length = std::strlen(text);
-    const std::size_t limit = sizeof(g_mailbox->error) - 1;
+    const std::size_t limit = g_error_room - 1;
     const std::size_t take = length < limit ? length : limit;
-    std::memcpy(g_mailbox->error, text, take);
-    g_mailbox->error[take] = '\0';
+    std::memcpy(g_error, text, take);
+    g_error[take] = '\0';
 }
 
 // The script (or the executor) failed: the answer carries the error.
 void fail_request(const char* text) {
     if (g_mailbox == nullptr) return;
-    g_mailbox->request_state = AETHER_EXEC_STATE_FAILED;
+    if (g_request_state != nullptr) *g_request_state = AETHER_EXEC_STATE_FAILED;
     copy_error(text != nullptr ? text : "the script failed");
 }
 
@@ -779,12 +823,15 @@ int executor_print(lua_State* L) {
 }
 
 // task.wait(seconds) / wait(seconds): yields; the loop below resumes the
-// coroutine after the wait and passes back the time that passed.
+// coroutine after the wait and passes back the time that passed. A loop's wait
+// sets that slot's wake time; a script request's sets the request's wake time.
 int executor_wait(lua_State* L) {
     const double seconds = luaL_optnumber(L, 1, 0.0);
     ULONGLONG wait_ms = seconds > 0.0 ? static_cast<ULONGLONG>(seconds * 1000.0) : 0;
     if (wait_ms > 60000) wait_ms = 60000;
-    g_wake_ms = GetTickCount64() + wait_ms;
+    const ULONGLONG wake = GetTickCount64() + wait_ms;
+    if (g_active_slot >= 0 && g_active_slot < kLoopSlots) g_slot_wake[g_active_slot] = wake;
+    else g_wake_ms = wake;
     return lua_yield(L, 0);
 }
 
@@ -863,6 +910,7 @@ void setup_state() {
 }
 
 void run_script() {
+    use_mailbox_target();
     g_mailbox->output_length = 0;
     g_mailbox->output[0] = '\0';
     g_mailbox->error[0] = '\0';
@@ -932,52 +980,69 @@ void run_script() {
     lua_pop(g_state, 1);
 }
 
-// Ends the background loop: the answer with the same request id is done, or
-// failed with the error (Aether reports it once).
-void finish_loop(int status) {
-    if (!g_loop_active) return;
-    lua_State* co = g_loop_co;
+// Ends one loop slot: its state is done, or failed with the error (Aether
+// reports it once), its active flag is cleared and its coroutine is released.
+void finish_slot(int slot, int status) {
+    if (slot < 0 || slot >= kLoopSlots || !g_slot_running[slot]) return;
+    AETHER_EXEC_LOOP_SLOT& s = g_mailbox->loops[slot];
     if (status == LUA_OK) {
-        g_mailbox->request_state = AETHER_EXEC_STATE_DONE;
+        s.request_state = AETHER_EXEC_STATE_DONE;
     } else {
-        g_mailbox->request_state = AETHER_EXEC_STATE_FAILED;
-        const char* message = lua_tostring(co, -1);
+        s.request_state = AETHER_EXEC_STATE_FAILED;
+        const char* message = lua_tostring(g_slot_co[slot], -1);
         copy_error(message != nullptr ? message : "the loop failed");
     }
-    if (g_loop_ref != 0) lua_unref(g_state, g_loop_ref);
-    g_loop_ref = 0;
-    g_loop_co = nullptr;
-    g_loop_active = false;
+    s.active = 0;
+    if (g_slot_ref[slot] != 0) lua_unref(g_state, g_slot_ref[slot]);
+    g_slot_ref[slot] = 0;
+    g_slot_co[slot] = nullptr;
+    g_slot_running[slot] = false;
+    use_mailbox_target();
 }
 
-// Resumes the loop's coroutine after its wait (task.wait yields it): the time
-// that passed goes back to the yield.
-void resume_loop(bool first) {
-    if (!g_loop_active || g_loop_co == nullptr) return;
+// Resumes one loop's coroutine after its wait (task.wait yields it): the time
+// that passed goes back to the yield. A stop flag in the slot ends the loop
+// (its state is done) without resuming it.
+void resume_slot(int slot, bool first) {
+    if (slot < 0 || slot >= kLoopSlots || !g_slot_running[slot] ||
+        g_slot_co[slot] == nullptr) {
+        return;
+    }
+    AETHER_EXEC_LOOP_SLOT& s = g_mailbox->loops[slot];
+    if (s.stop != 0) {
+        finish_slot(slot, LUA_OK);
+        return;
+    }
     const ULONGLONG now = GetTickCount64();
     int nargs = 0;
     if (!first) {
-        lua_pushnumber(g_loop_co, static_cast<double>(now - g_loop_resumed_at) / 1000.0);
+        lua_pushnumber(g_slot_co[slot], static_cast<double>(now - g_slot_resumed_at[slot]) / 1000.0);
         nargs = 1;
     }
-    g_loop_resumed_at = now;
-    const int status = lua_resume(g_loop_co, nullptr, nargs);
+    g_slot_resumed_at[slot] = now;
+    use_slot_target(slot);
+    const int status = lua_resume(g_slot_co[slot], nullptr, nargs);
     if (status == LUA_YIELD) {
-        if (g_wake_ms <= now) g_wake_ms = now + 5;  // yielded without a duration
+        if (g_slot_wake[slot] <= now) g_slot_wake[slot] = now + 5;  // yielded without a duration
+        use_mailbox_target();
         return;
     }
-    finish_loop(status);
+    finish_slot(slot, status);
 }
 
-// Starts a loop request: the same script as a normal request, but the coroutine
-// is kept and resumed here whenever its task.wait ends, so the executor thread
-// keeps running while the loop runs.
-void run_loop_request() {
-    g_mailbox->output_length = 0;
-    g_mailbox->output[0] = '\0';
-    g_mailbox->error[0] = '\0';
-    g_mailbox->request_state = AETHER_EXEC_STATE_RUNNING;
-
+// Starts the loop in slot `slot`: the script in the shared script area is
+// compiled and loaded into a coroutine of its own (kept and resumed whenever
+// its task.wait ends), and the slot is marked active so Aether knows the
+// script was taken and can send the next loop's script.
+void start_slot(std::uint32_t slot) {
+    if (slot >= AETHER_EXEC_LOOP_SLOTS) return;
+    AETHER_EXEC_LOOP_SLOT& s = g_mailbox->loops[slot];
+    s.output_length = 0;
+    s.output[0] = '\0';
+    s.error[0] = '\0';
+    s.writes = 0;
+    s.request_state = AETHER_EXEC_STATE_RUNNING;
+    use_slot_target(static_cast<int>(slot));
     if (g_state == nullptr) {
         fail_request("the Luau state is not up");
         return;
@@ -990,7 +1055,6 @@ void run_loop_request() {
         fail_request("the script is empty");
         return;
     }
-
     lua_CompileOptions options{};
     std::size_t bytecode_size = 0;
     char* bytecode = luau_compile(g_mailbox->script, script_length, &options, &bytecode_size);
@@ -1006,20 +1070,20 @@ void run_loop_request() {
         lua_pop(g_state, 1);
         return;
     }
-
     refresh_roots();
 
     lua_State* co = lua_newthread(g_state);
     lua_pushvalue(g_state, -2);
     lua_xmove(g_state, co, 1);
     lua_remove(g_state, -2);  // leaves [co] on the state's stack
-    g_loop_ref = lua_ref(g_state, -1);
+    g_slot_ref[slot] = lua_ref(g_state, -1);
     lua_pop(g_state, 1);
-    g_loop_co = co;
-    g_loop_resumed_at = GetTickCount64();
-    g_wake_ms = g_loop_resumed_at;
-    g_loop_active = true;
-    resume_loop(true);
+    g_slot_co[slot] = co;
+    g_slot_resumed_at[slot] = GetTickCount64();
+    g_slot_wake[slot] = g_slot_resumed_at[slot];
+    g_slot_running[slot] = true;
+    s.active = 1;  // Aether waits for this before it sends another loop
+    resume_slot(slot, true);
 }
 
 void run_executor(AETHER_EXEC_MAILBOX* box) {
@@ -1030,35 +1094,37 @@ void run_executor(AETHER_EXEC_MAILBOX* box) {
         copy_error("luaL_newstate failed");
         return;
     }
+    use_mailbox_target();
     // The client thread that makes the writes is this one: its id goes back to
     // Aether for the report.
     box->thread_id = GetCurrentThreadId();
     box->writes = 0;
     box->loaded = 1;
 
-    // One Luau state for the whole run: each request id runs its script in it;
-    // a request with the loop flag runs as a background loop and is resumed
-    // here whenever its task.wait ends until it returns, fails or Aether stops.
+    // One Luau state for the whole run: each request id runs its script in it,
+    // and every loop slot keeps its own coroutine, resumed here whenever its
+    // task.wait ends until it returns, fails or Aether stops it.
     std::uint32_t last_request = box->request_id;
+    std::uint32_t last_loop[AETHER_EXEC_LOOP_SLOTS] = {};
     while (box->stop == 0) {
-        if (g_loop_active) {
-            if (GetTickCount64() >= g_wake_ms) resume_loop(false);
-            if (g_loop_active) {
-                Sleep(2);
-                continue;
+        const ULONGLONG now = GetTickCount64();
+        for (int s = 0; s < kLoopSlots; ++s) {
+            if (!g_slot_running[s]) continue;
+            if (box->loops[s].stop != 0 || now >= g_slot_wake[s]) resume_slot(s, false);
+        }
+        for (std::uint32_t s = 0; s < AETHER_EXEC_LOOP_SLOTS; ++s) {
+            const std::uint32_t id = box->loops[s].request_id;
+            if (id != 0 && id != last_loop[s]) {
+                last_loop[s] = id;
+                if (!g_slot_running[s]) start_slot(s);
             }
         }
         const std::uint32_t id = box->request_id;
         if (id != 0 && id != last_request) {
             last_request = id;
-            if (box->loop != 0) {
-                box->loop = 0;
-                run_loop_request();
-            } else {
-                run_script();
-            }
+            run_script();
         } else {
-            Sleep(5);
+            Sleep(2);
         }
     }
     lua_close(g_state);

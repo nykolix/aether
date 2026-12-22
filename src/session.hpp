@@ -140,10 +140,13 @@ public:
     // The writes the in-client executor's thread made (the write APIs) and that
     // client thread's id; the report shows them.
     void set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id);
-    // The background loops started in the client, the writes the loop made,
-    // whether one is running and whether it was stopped; the report shows them.
+    // The background loops started in the client, the writes the loops made,
+    // whether one is running and whether one was stopped; the report shows them.
     void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes, bool running,
                               bool stopped);
+    // The loops' report line: each loop's started/stopped state and writes
+    // separately, and the total loops.
+    void set_in_client_loops_report(std::string_view report);
     // The client method calls the in-client executor's thread made (Destroy,
     // TakeDamage) and that thread's id; the report shows them.
     void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id);
@@ -248,6 +251,7 @@ private:
     std::uint64_t loop_writes_ = 0;       // writes the loop made
     bool loop_running_ = false;           // a loop script is running now
     bool loop_stopped_ = false;           // the loop was stopped by the loader
+    std::string loops_report_;            // the loops' report line
     std::uint32_t in_client_calls_ = 0;   // client method calls made in the executor
     std::uint32_t calls_thread_ = 0;      // the thread that made them
     std::string integrity_reapply_;       // the bypass re-applications (report line)

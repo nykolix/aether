@@ -735,7 +735,7 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     // closed right after.
     if (!open_write(error)) return false;
     const bool sent_ok =
-        send_exec_script(handle_, mailbox_, script, id, api, false, out, sent, error);
+        send_exec_script(handle_, mailbox_, script, id, api, out, sent, error);
     close_write();
     if (!sent_ok) return false;
     ++scripts_sent_;
@@ -782,17 +782,30 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     return true;
 }
 
-bool InjectedPayload::start_loop(std::string_view script, const ExecApi& api,
-                                 std::string& error) {
+bool InjectedPayload::start_loop(const Process& process, std::string_view script,
+                                 const ExecApi& api, std::string& error) {
     error.clear();
     if (!ready_ || pid_ == 0 || mailbox_ == 0) {
         error = "the executor is not running";
         return false;
     }
-    if (loop_active_) {
-        error = "a loop is already running";
+    // A free slot: one not used by a loop that is still running.
+    bool used[AETHER_EXEC_LOOP_SLOTS] = {};
+    for (const LoopState& loop : loops_) {
+        if (loop.running) used[loop.slot] = true;
+    }
+    std::uint32_t slot = AETHER_EXEC_LOOP_SLOTS;
+    for (std::uint32_t s = 0; s < AETHER_EXEC_LOOP_SLOTS; ++s) {
+        if (!used[s]) {
+            slot = s;
+            break;
+        }
+    }
+    if (slot == AETHER_EXEC_LOOP_SLOTS) {
+        error = "all loop slots are in use (4 loops at most)";
         return false;
     }
+
     const std::uint32_t id = ++request_id_;
     ExecResult out;
     out.loaded = true;
@@ -801,69 +814,151 @@ bool InjectedPayload::start_loop(std::string_view script, const ExecApi& api,
     // The loop is started through a write handle opened for this write and
     // closed right after.
     if (!open_write(error)) return false;
-    const bool sent_ok = send_exec_script(handle_, mailbox_, script, id, api, true, out, sent, error);
+    const bool sent_ok = send_exec_loop(handle_, mailbox_, slot, script, id, api, out, sent, error);
     close_write();
     if (!sent_ok) return false;
     ++scripts_sent_;
     bytes_sent_ += sent;
-    ++loops_started_;
-    loop_id_ = id;
-    loop_printed_ = 0;
-    loop_base_writes_ = writes_;
-    loop_writes_ = 0;
-    loop_active_ = true;
-    loop_stopped_ = false;
-    return true;
-}
 
-bool InjectedPayload::poll_loop(const Process& process, std::string& printed,
-                                std::uint64_t& writes, bool& finished, std::string& error) {
-    printed.clear();
-    writes = loop_writes_;
-    finished = false;
-    error.clear();
-    if (!loop_active_ || loop_id_ == 0 || mailbox_ == 0) {
-        finished = true;
-        return false;
-    }
-    ExecResult out;
-    bool done = false;
-    if (!poll_exec_loop(process, mailbox_, loop_id_, out, done)) return true;
-    if (out.thread_id != 0) {
-        client_thread_ = out.thread_id;
-        result_.thread_id = out.thread_id;
-    }
-    if (out.writes >= loop_base_writes_) {
-        loop_writes_ = out.writes - loop_base_writes_;
-    }
-    if (out.writes > writes_) writes_ = out.writes;
-    if (out.calls > calls_) calls_ = out.calls;
-    writes = loop_writes_;
-    if (out.output.size() > loop_printed_) {
-        printed = out.output.substr(loop_printed_);
-        loop_printed_ = out.output.size();
-    }
-    if (done) {
-        loop_active_ = false;
-        loop_id_ = 0;
-        // The loop ended: its last prints and error were read, so the mailbox
-        // is cleared now (a running loop's output is not cleared before it
-        // ends). A clear that fails is logged and the run goes on.
-        clear_mailbox();
-        if (!out.error.empty()) {
-            error = out.error;
-            last_error_ = out.error;
+    // Wait until the executor has taken the loop (its slot is active) or failed
+    // to start it (its slot failed with the error).
+    constexpr std::uint32_t kLoopStartWaitMs = 5000;
+    for (std::uint32_t waited = 0; waited <= kLoopStartWaitMs; waited += kPayloadPollMs) {
+        ExecResult slot_out;
+        bool started = false;
+        bool finished = false;
+        if (read_exec_slot(process, mailbox_, slot, id, slot_out, started, finished)) {
+            if (slot_out.thread_id != 0) client_thread_ = slot_out.thread_id;
+            if (slot_out.writes > writes_) writes_ = slot_out.writes;
+            if (slot_out.calls > calls_) calls_ = slot_out.calls;
+            if (started) {
+                LoopState loop;
+                loop.slot = slot;
+                loop.request_id = id;
+                loop.printed = 0;
+                loop.writes = slot_out.loop_writes;
+                loop.failed = finished && !slot_out.error.empty();
+                loop.error = slot_out.error;
+                loop.running = !loop.failed;  // the poll reports its prints and its end
+                loops_.push_back(loop);
+                if (loop.failed) {
+                    error = loop.error;
+                    last_error_ = error;
+                    return false;
+                }
+                return true;
+            }
         }
-        finished = true;
+        Sleep(kPayloadPollMs);
     }
-    return true;
+    error = "the loop did not start in time";
+    last_error_ = error;
+    return false;
 }
 
-void InjectedPayload::stop_loop() {
-    if (!loop_active_) return;
-    loop_active_ = false;
-    loop_id_ = 0;
-    loop_stopped_ = true;
+void InjectedPayload::poll_loops(const Process& process, std::vector<LoopUpdate>& updates) {
+    updates.clear();
+    if (!ready_ || pid_ == 0 || mailbox_ == 0) return;
+    for (LoopState& loop : loops_) {
+        if (!loop.running || loop.stopped) continue;
+        ExecResult out;
+        bool started = false;
+        bool finished = false;
+        if (!read_exec_slot(process, mailbox_, loop.slot, loop.request_id, out, started,
+                             finished)) {
+            continue;
+        }
+        if (out.thread_id != 0) {
+            client_thread_ = out.thread_id;
+            result_.thread_id = out.thread_id;
+        }
+        if (out.writes > writes_) writes_ = out.writes;
+        if (out.calls > calls_) calls_ = out.calls;
+        loop.writes = out.loop_writes;
+        if (!started) continue;  // the executor has not taken it yet
+
+        LoopUpdate update;
+        update.slot = loop.slot;
+        update.request_id = loop.request_id;
+        if (out.output.size() > loop.printed) {
+            update.printed = out.output.substr(loop.printed);
+            loop.printed = out.output.size();
+        }
+        update.writes = loop.writes;
+        if (finished) {
+            loop.running = false;
+            update.finished = true;
+            if (!out.error.empty()) {
+                loop.failed = true;
+                loop.error = out.error;
+                update.error = out.error;
+                last_error_ = out.error;
+            }
+            // The loop ended: its last prints and error were read, so the
+            // mailbox is cleared now (a running loop's output is not cleared
+            // before it ends). A clear that fails is logged and the run goes on.
+            clear_mailbox();
+        }
+        if (!update.printed.empty() || update.finished) updates.push_back(update);
+    }
+}
+
+void InjectedPayload::stop_loops() {
+    bool any = false;
+    for (const LoopState& loop : loops_) {
+        if (loop.running && !loop.stopped) any = true;
+    }
+    if (!any) return;
+    // The running loops' stop flags are written through a write handle opened
+    // for this and closed right after; if it cannot be opened, the loops are
+    // still marked stopped (the payload's removal ends the executor's thread).
+    std::string open_error;
+    const bool have_handle = open_write(open_error);
+    if (!have_handle) {
+        LOG_WARN("loops: %s; their stop flags were not written (the executor's thread is still "
+                 "stopped when the payload is removed)",
+                 open_error.c_str());
+    }
+    for (LoopState& loop : loops_) {
+        if (!loop.running || loop.stopped) continue;
+        if (have_handle) {
+            const std::uint32_t stop = 1;
+            std::size_t written = 0;
+            if (sys::write_memory(handle_,
+                                  mailbox_ + ExecMailbox::kLoopsOffset +
+                                      static_cast<std::uintptr_t>(loop.slot) *
+                                          ExecMailbox::kLoopSlotSize +
+                                      ExecMailbox::kLoopStopOffset,
+                                  &stop, sizeof(stop), &written) < 0 ||
+                written != sizeof(stop)) {
+                LOG_WARN("loops: the stop flag for slot %u could not be written",
+                         static_cast<unsigned>(loop.slot));
+            }
+        }
+        loop.running = false;
+        loop.stopped = true;
+    }
+    if (have_handle) close_write();
+}
+
+std::uint64_t InjectedPayload::loop_writes() const {
+    std::uint64_t total = 0;
+    for (const LoopState& loop : loops_) total += loop.writes;
+    return total;
+}
+
+bool InjectedPayload::any_loop_running() const {
+    for (const LoopState& loop : loops_) {
+        if (loop.running && !loop.stopped) return true;
+    }
+    return false;
+}
+
+bool InjectedPayload::any_loop_stopped() const {
+    for (const LoopState& loop : loops_) {
+        if (loop.stopped) return true;
+    }
+    return false;
 }
 
 void InjectedPayload::poll_integrity(const Process& process) {
@@ -915,13 +1010,7 @@ void InjectedPayload::remove() {
         client_thread_ = 0;
         calls_ = 0;
         mailbox_clears_ = 0;
-        loop_id_ = 0;
-        loop_printed_ = 0;
-        loop_base_writes_ = 0;
-        loop_writes_ = 0;
-        loops_started_ = 0;
-        loop_active_ = false;
-        loop_stopped_ = false;
+        loops_.clear();
         return;
     }
 
@@ -985,14 +1074,32 @@ void InjectedPayload::remove() {
     client_thread_ = 0;
     calls_ = 0;
     mailbox_clears_ = 0;
-    loop_id_ = 0;
-    loop_printed_ = 0;
-    loop_base_writes_ = 0;
-    loop_writes_ = 0;
-    loops_started_ = 0;
-    loop_active_ = false;
-    loop_stopped_ = false;
+    loops_.clear();
     pid_ = 0;
+}
+
+std::string loops_summary(const std::vector<InjectedPayload::LoopState>& loops) {
+    if (loops.empty()) {
+        return "none started (--loop <path> runs one inside the client's executor)";
+    }
+    std::string text = std::to_string(loops.size()) + " started:";
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        const InjectedPayload::LoopState& loop = loops[i];
+        if (i > 0) text += ";";
+        text += " #" + std::to_string(i + 1) + " started, writes " +
+                std::to_string(static_cast<unsigned long long>(loop.writes));
+        if (loop.failed) {
+            text += ", failed: " +
+                    (loop.error.empty() ? std::string("the loop failed") : loop.error);
+        } else if (loop.stopped) {
+            text += ", stopped: yes";
+        } else if (loop.running) {
+            text += ", running";
+        } else {
+            text += ", stopped: no";
+        }
+    }
+    return text;
 }
 
 }  // namespace aether

@@ -42,7 +42,7 @@ struct Options {
     bool inject = false;
     bool inject_force = false;
     bool watch = false;
-    std::wstring loop_path;
+    std::vector<std::wstring> loop_paths;
     std::wstring report_path;
     bool hold = false;
     std::optional<std::uint32_t> decoys;
@@ -58,9 +58,11 @@ void print_usage() {
         "  --exe <name>       process to attach to (default RobloxPlayerBeta.exe)\n"
         "  --script <path>    Lua file to run; may be given more than once\n"
         "  --loop <path>      run that script as a background loop in the in-client\n"
-        "                     executor: it keeps running while the loader runs, its\n"
-        "                     prints and write count are shown, and it stops when\n"
-        "                     the loader exits or Esc is pressed\n"
+        "                     executor (may be given more than once: four loops at\n"
+        "                     most, each with its own request slot in the mailbox):\n"
+        "                     it keeps running while the loader runs, its prints and\n"
+        "                     write count are shown, and it stops when the loader\n"
+        "                     exits or Esc is pressed\n"
         "  --hub <dir>        run every .lua file in this folder at startup, in name\n"
         "                     order; a missing or unreadable folder is logged and skipped\n"
         "  --offsets <spec>   client offsets, e.g.\n"
@@ -300,7 +302,7 @@ int wmain(int argc, wchar_t** argv) {
         } else if (arg == L"--watch") {
             options.watch = true;
         } else if (arg == L"--loop") {
-            options.loop_path = next();
+            options.loop_paths.push_back(next());
         } else if (arg == L"--report") {
             options.report_path = next();
         } else if (arg == L"--hold") {
@@ -377,12 +379,14 @@ int wmain(int argc, wchar_t** argv) {
     aether::Dashboard dashboard;
     auto finish = [&](int code) {
         dashboard.close();  // back to the normal screen before the report
-        // A running loop is stopped with the payload (the stop flag its thread
-        // sees); record it as stopped before the payload's fields are cleared.
-        if (payload.loop_running()) payload.stop_loop();
+        // Running loops are stopped with the payload (their slots' stop flags
+        // and the global stop flag); mark them stopped before the payload's
+        // fields are cleared.
+        if (payload.any_loop_running()) payload.stop_loops();
         if (options.stealth) {
             process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
-                                         payload.loop_running(), payload.loop_stopped());
+                                         payload.any_loop_running(), payload.any_loop_stopped());
+            process.set_in_client_loops_report(aether::loops_summary(payload.loops()));
             process.set_in_client_calls(payload.calls(), payload.client_thread());
             // Whether the patched integrity check sites still hold the bypass,
             // read now when the report is printed (before the payload is
@@ -612,7 +616,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     // No action asked with --stealth: the startup reads are the session.
-    if (options.stealth && options.scripts.empty() && options.loop_path.empty() && !options.hold) {
+    if (options.stealth && options.scripts.empty() && options.loop_paths.empty() && !options.hold) {
         return finish(0);
     }
 
@@ -698,75 +702,77 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // --loop: start the script as a background loop in the in-client executor
-    // (without one, as a task in the loader's own Lua host): it keeps running
-    // while the loader runs, its prints and write count are shown while it
-    // runs, and it is stopped when the loader exits or the user presses Esc.
-    bool loop_started = false;
-    if (!options.loop_path.empty()) {
+    // --loop: start each script as a background loop in the in-client executor
+    // (without one, as a task in the loader's own Lua host). The loops keep
+    // running while the loader runs, their prints and writes are shown while
+    // they run, and they are all stopped when the loader exits or the user
+    // presses Esc. Each loop gets its own request slot in the mailbox (four
+    // loops at most); a loop that fails is logged once without stopping the
+    // other loops.
+    for (const std::wstring& path : options.loop_paths) {
         std::string source;
-        if (!load_text_file(options.loop_path, source)) {
-            LOG_ERR("loop: could not read %ls", options.loop_path.c_str());
-        } else {
-            const std::string name = aether::wide_to_utf8(options.loop_path);
-            if (payload.ready()) {
-                std::string loop_error;
-                if (payload.start_loop(source, exec_api, loop_error)) {
-                    loop_started = true;
-                    LOG_INFO("loop: started \"%s\" inside the client", name.c_str());
-                } else {
-                    LOG_ERR("loop: %s: %s", name.c_str(), loop_error.c_str());
-                }
+        if (!load_text_file(path, source)) {
+            LOG_ERR("loop: could not read %ls", path.c_str());
+            continue;
+        }
+        const std::string name = aether::wide_to_utf8(path);
+        if (payload.ready()) {
+            std::string loop_error;
+            if (payload.start_loop(process, source, exec_api, loop_error)) {
+                LOG_INFO("loop: started \"%s\" inside the client", name.c_str());
             } else {
-                std::string run_error;
-                if (!host.execute(name, source, run_error)) {
-                    LOG_ERR("loop: %s: %s", name.c_str(), run_error.c_str());
-                } else {
-                    LOG_INFO("loop: started \"%s\" in the loader's own Lua host (no in-client "
-                             "executor)", name.c_str());
-                }
+                LOG_ERR("loop: %s: %s", name.c_str(), loop_error.c_str());
+            }
+        } else {
+            std::string run_error;
+            if (!host.execute(name, source, run_error)) {
+                LOG_ERR("loop: %s: %s", name.c_str(), run_error.c_str());
+            } else {
+                LOG_INFO("loop: started \"%s\" in the loader's own Lua host (no in-client "
+                         "executor)", name.c_str());
             }
         }
     }
 
-    // Polls the running loop: its new prints are shown, its write count goes
-    // into the session for the report, and an error is reported once. The loop
-    // ends on its own (returns or fails) or when the loader stops it.
-    auto poll_loop = [&]() {
+    // Polls every running loop: its new prints are shown, its write count goes
+    // into the session for the report, and its error is reported once (without
+    // stopping the other loops). A loop ends on its own (returns or fails) or
+    // when the loader stops it.
+    auto poll_loops = [&]() {
         // While the executor runs, re-apply the integrity bypass if the client
         // restored the patched check sites (read back at random intervals).
         payload.poll_integrity(process);
-        if (!loop_started) return;
-        std::string printed;
-        std::uint64_t loop_writes = 0;
-        bool finished = false;
-        std::string loop_error;
-        payload.poll_loop(process, printed, loop_writes, finished, loop_error);
-        if (!printed.empty()) {
-            std::size_t start = 0;
-            while (start < printed.size()) {
-                const std::size_t newline = printed.find('\n', start);
-                const std::size_t end = newline == std::string::npos ? printed.size() : newline;
-                const std::string line = printed.substr(start, end - start);
-                if (dashboard_open) aether::record_output(line);
-                else aether::log_raw(line);
-                start = end + 1;
+        std::vector<aether::InjectedPayload::LoopUpdate> updates;
+        payload.poll_loops(process, updates);
+        for (const aether::InjectedPayload::LoopUpdate& update : updates) {
+            if (!update.printed.empty()) {
+                std::size_t start = 0;
+                while (start < update.printed.size()) {
+                    const std::size_t newline = update.printed.find('\n', start);
+                    const std::size_t end = newline == std::string::npos
+                                                ? update.printed.size()
+                                                : newline;
+                    const std::string line = update.printed.substr(start, end - start);
+                    if (dashboard_open) aether::record_output(line);
+                    else aether::log_raw(line);
+                    start = end + 1;
+                }
+            }
+            if (update.finished) {
+                if (!update.error.empty()) {
+                    if (dashboard_open) aether::record_output("loop: " + update.error);
+                    else LOG_ERR("loop: %s", update.error.c_str());
+                } else {
+                    if (dashboard_open) aether::record_output("loop: ended on its own");
+                    else LOG_INFO("loop: ended on its own");
+                }
             }
         }
         process.set_in_client_writes(payload.writes(), payload.client_thread());
         process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
-                                     payload.loop_running(), payload.loop_stopped());
+                                     payload.any_loop_running(), payload.any_loop_stopped());
+        process.set_in_client_loops_report(aether::loops_summary(payload.loops()));
         process.set_in_client_calls(payload.calls(), payload.client_thread());
-        if (finished) {
-            if (!loop_error.empty()) {
-                if (dashboard_open) aether::record_output("loop: " + loop_error);
-                else LOG_ERR("loop: %s", loop_error.c_str());
-            } else {
-                if (dashboard_open) aether::record_output("loop: ended on its own");
-                else LOG_INFO("loop: ended on its own");
-            }
-            loop_started = false;
-        }
     };
 
     if (dashboard_open) {
@@ -779,7 +785,7 @@ int wmain(int argc, wchar_t** argv) {
         while (true) {
             host.pump();
             process.tick();  // close the read handle once its burst goes idle
-            poll_loop();
+            poll_loops();
             if (options.watch) poll_script_changes(host, options.scripts, stamps);
 
             // Esc closes the dashboard (from either screen).
@@ -839,7 +845,7 @@ int wmain(int argc, wchar_t** argv) {
         LOG_INFO("dashboard closed; back to the prompt");
     }
 
-    if (options.scripts.empty() && !loop_started && !options.hold) {
+    if (options.scripts.empty() && !payload.any_loop_running() && !options.hold) {
         LOG_INFO("no --script given; reading Lua from stdin, one chunk per line (empty line quits)");
         std::string line;
         while (true) {
@@ -861,10 +867,10 @@ int wmain(int argc, wchar_t** argv) {
 
     // 7. Keep the host running while scripts have work (task.wait, task.delay ...),
     // a loop runs, or --hold asks it to stay; Esc stops them.
-    while (!host.idle() || loop_started || options.hold) {
+    while (!host.idle() || payload.any_loop_running() || options.hold) {
         host.pump();
         process.tick();  // close the read handle once its burst goes idle
-        poll_loop();
+        poll_loops();
         if (options.watch) poll_script_changes(host, options.scripts, stamps);
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) break;
         Sleep(4);

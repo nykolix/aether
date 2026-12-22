@@ -4,8 +4,11 @@
 // API's offsets and root instances (AETHER_EXEC_API) and then a new request_id;
 // the executor runs it in its Luau state and writes the prints (output,
 // output_length) and errors (error) back with the same request id in
-// request_state. The executor also writes back the writes it made and its own
-// thread id (the thread inside the client).
+// request_state. Background loops have their own request slots
+// (AETHER_EXEC_LOOP_SLOT): each with its own request id, prints, write count,
+// loop state and error, so several loops can run at once. The executor also
+// writes back the writes it made and its own thread id (the thread inside the
+// client).
 #pragma once
 
 #include <stdint.h>
@@ -47,6 +50,24 @@ typedef struct _AETHER_EXEC_API {
     uint64_t take_damage;  // 0x80  the client's Humanoid:TakeDamage (0: unknown)
 } AETHER_EXEC_API;
 
+// A background loop's own request slot: its own request id, prints, write
+// count, loop state and error, so several loops can run at once. Aether starts
+// a loop by writing the script (after the API block) and the slot's request id;
+// the executor keeps the slot's active flag as long as the loop runs and writes
+// its prints, writes, state and error here. Aether stops one loop with its stop
+// flag.
+#define AETHER_EXEC_LOOP_SLOTS 4u
+typedef struct _AETHER_EXEC_LOOP_SLOT {
+    uint32_t request_id;     // 0x00  Aether writes a new nonzero id to start this loop
+    uint32_t active;         // 0x04  1 while the loop runs (the executor keeps it)
+    uint32_t stop;           // 0x08  Aether writes 1 to stop this loop
+    uint32_t request_state;  // 0x0C  AETHER_EXEC_STATE_* for this loop
+    uint32_t output_length;  // 0x10  bytes written in output
+    uint32_t writes;         // 0x14  writes the loop made
+    char error[256];         // 0x18  why the loop failed
+    char output[1024];       // 0x118 what the loop printed
+} AETHER_EXEC_LOOP_SLOT;
+
 typedef struct _AETHER_EXEC_MAILBOX {
     uint32_t magic;          // 0x00  AETHER_EXEC_MAILBOX_MAGIC
     uint32_t loaded;         // 0x04  1 when the Luau state is up
@@ -63,5 +84,5 @@ typedef struct _AETHER_EXEC_MAILBOX {
     char output[1024];       // 0x12C what the script printed
     char script[12288];      // 0x52C the script to run (NUL padded)
     AETHER_EXEC_API api;     // the write API's offsets and root instances
-    uint32_t loop;           // 1 when the request keeps running as a background loop
+    AETHER_EXEC_LOOP_SLOT loops[AETHER_EXEC_LOOP_SLOTS];  // the loops' request slots
 } AETHER_EXEC_MAILBOX;

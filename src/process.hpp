@@ -83,6 +83,11 @@ public:
                               bool stopped) const {
         session_.set_in_client_loops(loops_started, writes, running, stopped);
     }
+    // The loops' report line: each loop's started/stopped state and writes
+    // separately, and the total loops; the --stealth report shows it.
+    void set_in_client_loops_report(std::string_view report) const {
+        session_.set_in_client_loops_report(report);
+    }
     // The client method calls the in-client executor's thread made and its id;
     // the --stealth report shows them.
     void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id) const {

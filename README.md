@@ -165,12 +165,15 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   script in a coroutine (the proxies' metatable is named "Instance", a neutral
   name, not "Aether.Instance")
   (so `task.wait` yields and resumes after the wait), writes the prints with
-  the same id in `request_state` done, or the error with it failed; a request
-  with the loop flag (the `loop` field Aether writes before the request id) runs
-  as a background loop instead: its coroutine is kept and resumed whenever its
-  `task.wait` ends, while the same thread keeps polling the mailbox, until it
-  returns (done), fails (failed, the error written once) or the stop flag
-  ends it; the stop flag also ends the executor. The `game` and `workspace`
+  the same id in `request_state` done, or the error with it failed. Background
+  loops have their own request slots (`loops[4]`: request id, active, stop,
+  request state, output length, writes, error[256], output[1024], so several
+  loops run at once): a slot's request id changing starts a loop in that slot
+  from the script in the shared script area, its own coroutine is kept and
+  resumed whenever its `task.wait` ends while the same thread keeps polling
+  every slot and the scripts' request id, its prints, writes, state and error
+  go to its slot, and its stop flag (or the global stop flag) ends it. The
+  `game` and `workspace`
   globals are set from the write API block Aether sends with each request.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
   `aether.offsets`): plain text with a `version=<client version>` line beside
@@ -659,6 +662,22 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     cleared once the loop has ended (it returned or failed); a loop that the
     loader stops is not cleared (its page is freed with the payload), and the
     start's readiness answer is not cleared either.
+37. **Several loops share one script area and one thread.** Four loop slots are
+    in the mailbox, but the loop script (and a normal script) is one shared
+    `script[12288]` area: Aether waits for a slot to become active before it
+    sends the next loop's script, so a start that never acknowledges (the
+    executor not running or busy in a script) fails after 5 seconds and the
+    loop is not started, while a script request that Aether sends while the
+    executor is still starting a loop could be read against the wrong script
+    (normal scripts are sent before the loops start). All loops and normal
+    scripts run on the one executor thread: a normal script that waits in
+    `task.wait` holds every loop's `task.wait` until it returns, and the loops
+    are only resumed between the requests. A failed loop is reported (with its
+    error in the slot) but is not restarted or removed from the report's list;
+    a slot is reused once its loop ended, and a loop's writes count is its own
+    (the header's write count sums them all). The loops' error/output areas
+    are 256 and 1024 bytes each (longer text is cut), and the mailbox page
+    grew from 16 to 32 KiB for the slots.
 33. **Anchored and jump are raw one-byte and float writes too.** `Anchored` and
     `Jump` are read and written as one byte at their offsets (0 for false, 1 for
     true; the read is a boolean, the write takes a boolean), `JumpPower` as one
@@ -803,15 +822,20 @@ when the loader stayed external). When the read-only path is in use (no
 executor), the same write APIs only warn that the loader is external.
 
 `--loop <path>` starts that script as a background loop in the in-client
-executor instead of holding the request until it returns: it is sent with the
-loop flag and a new request id and Aether returns at once, then polls the
-mailbox while the loader runs - showing its new prints and keeping its write
-count in the session - and it is stopped when the loader exits or Esc is pressed
-(the stop flag ends the executor's thread; a loop that returns or errors ends on
-its own, and its error is reported once). Without a running executor the loop
-runs as a task in the loader's own Lua host instead (Esc stops it). The
-`--stealth` report's `in-client loops` line shows how many loops were started,
-the writes the loop made and whether it was stopped.
+executor instead of holding the request until it returns, and may be given more
+than once: each loop gets its own request slot in the mailbox (its own request
+id, prints, write count, loop state and error), four loops at most. Aether
+writes the loop's script and its slot's request id and waits until the slot is
+active (the executor took the script) - a loop that cannot start, or fails,
+is reported once and the other loops keep running - then polls every running
+loop while the loader runs, showing its new prints and keeping its write count.
+All loops are stopped when the loader exits or Esc is pressed (each slot's stop
+flag is written, and the global stop flag ends the executor's thread); a loop
+that returns or errors ends on its own, and its error is reported once. A
+running loop's mailbox slot is only cleared once the loop ends. Without a
+running executor the loops run as tasks in the loader's own Lua host instead
+(Esc stops it). The `--stealth` report's `in-client loops` line lists each
+loop's started/stopped state and writes separately, and the total loops.
 
 In-client method calls work the same way: `part:Destroy()` and
 `humanoid:TakeDamage(n)` call the client's own method from the in-client

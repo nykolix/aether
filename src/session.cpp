@@ -363,6 +363,10 @@ void StealthSession::set_in_client_loops(std::uint32_t loops_started, std::uint6
     loop_stopped_ = stopped;
 }
 
+void StealthSession::set_in_client_loops_report(std::string_view report) {
+    loops_report_.assign(report.data(), report.size());
+}
+
 void StealthSession::set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id) {
     in_client_calls_ = calls;
     calls_thread_ = thread_id;
@@ -912,15 +916,10 @@ void StealthSession::print_report() {
         report_print("  in-client writes      : none (the loader stayed external; the write APIs "
                     "only warn)\n");
     }
-    if (loops_started_ == 0) {
-        report_print("  in-client loops        : none started (--loop <path> runs one inside the "
-                    "client's executor)\n");
-    } else {
-        report_print("  in-client loops        : %u started, %llu writes by the loop, stopped: %s\n",
-                    static_cast<unsigned>(loops_started_),
-                    static_cast<unsigned long long>(loop_writes_),
-                    loop_stopped_ ? "yes" : "no");
-    }
+    report_print("  in-client loops        : %s\n",
+                loops_report_.empty()
+                    ? "none started (--loop <path> runs one inside the client's executor)"
+                    : loops_report_.c_str());
     if (in_client_calls_ == 0) {
         report_print("  in-client calls        : none (no client method was called in the "
                     "in-client executor)\n");

@@ -58,16 +58,30 @@ static_assert(sizeof(ExecApi) == sizeof(AETHER_EXEC_API), "exec write API layout
 ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t module_base,
                       std::uintptr_t data_model, std::uintptr_t workspace);
 
+// One background loop's request slot, as Aether sees it (the same layout as
+// AETHER_EXEC_LOOP_SLOT in src/exec_mailbox.h).
+struct ExecLoopSlot {
+    std::uint32_t request_id = 0;
+    std::uint32_t active = 0;
+    std::uint32_t stop = 0;
+    std::uint32_t request_state = 0;
+    std::uint32_t output_length = 0;
+    std::uint32_t writes = 0;
+    char error[256] = {};
+    char output[1024] = {};
+};
+static_assert(sizeof(ExecLoopSlot) == sizeof(AETHER_EXEC_LOOP_SLOT), "loop slot layout");
+
 // The mailbox layout as Aether sees it (the same as AETHER_EXEC_MAILBOX): the
-// header above, then error[256], output[1024], script[12288] and the write
-// API's offsets (api).
+// header above, then error[256], output[1024], script[12288], the write
+// API's offsets (api) and the loops' request slots (loops).
 struct ExecMailbox {
     ExecHeader header;
     char error[256] = {};
     char output[1024] = {};
     char script[12288] = {};
     ExecApi api;
-    std::uint32_t loop = 0;  // 1 when the request runs as a background loop
+    ExecLoopSlot loops[AETHER_EXEC_LOOP_SLOTS];
 
     static constexpr std::uint32_t kMagic = AETHER_EXEC_MAILBOX_MAGIC;
     static constexpr std::size_t kErrorOffset = offsetof(AETHER_EXEC_MAILBOX, error);
@@ -75,13 +89,22 @@ struct ExecMailbox {
     static constexpr std::size_t kScriptOffset = offsetof(AETHER_EXEC_MAILBOX, script);
     static constexpr std::size_t kStopOffset = offsetof(AETHER_EXEC_MAILBOX, stop);
     static constexpr std::size_t kApiOffset = offsetof(AETHER_EXEC_MAILBOX, api);
-    static constexpr std::size_t kLoopOffset = offsetof(AETHER_EXEC_MAILBOX, loop);
+    static constexpr std::size_t kLoopsOffset = offsetof(AETHER_EXEC_MAILBOX, loops);
+    static constexpr std::size_t kLoopSlotSize = sizeof(ExecLoopSlot);
+    static constexpr std::size_t kLoopRequestIdOffset = offsetof(AETHER_EXEC_LOOP_SLOT, request_id);
+    static constexpr std::size_t kLoopStopOffset = offsetof(AETHER_EXEC_LOOP_SLOT, stop);
+    static constexpr std::size_t kLoopStateOffset = offsetof(AETHER_EXEC_LOOP_SLOT, request_state);
+    static constexpr std::size_t kLoopOutputLengthOffset =
+        offsetof(AETHER_EXEC_LOOP_SLOT, output_length);
+    static constexpr std::size_t kLoopOutputOffset = offsetof(AETHER_EXEC_LOOP_SLOT, output);
+    static constexpr std::size_t kLoopErrorOffset = offsetof(AETHER_EXEC_LOOP_SLOT, error);
     static constexpr std::size_t kMaxScriptBytes = AETHER_EXEC_MAX_SCRIPT;
 };
 static_assert(sizeof(ExecMailbox) == sizeof(AETHER_EXEC_MAILBOX), "exec mailbox layout");
 
-// The mailbox's page in the client: 16 KiB (PAGE_READWRITE).
-inline constexpr std::size_t kMailboxPageSize = 0x4000;
+// The mailbox's page in the client: 32 KiB (PAGE_READWRITE; the loop slots
+// share it with the script request).
+inline constexpr std::size_t kMailboxPageSize = 0x8000;
 
 // What the in-client executor did.
 struct ExecResult {
@@ -98,6 +121,7 @@ struct ExecResult {
     std::uint32_t writes = 0;     // writes the executor's thread made
     std::uint32_t thread_id = 0;  // the executor thread's id inside the client
     std::uint32_t calls = 0;      // client method calls the executor's thread made
+    std::uint32_t loop_writes = 0;  // writes one loop made (read_exec_slot)
 };
 
 // Reads the executor image: aether-exec.dll next to aether.exe, a
@@ -132,23 +156,33 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
 bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResult& out,
                        bool& finished);
 
-// Sends `script` to the in-client executor: clears the previous output, writes
-// the write API's offsets and roots (`api`), the loop flag (`loop`: the
-// request keeps running as a background loop instead of answering when it
-// yields) and the script with its length into the mailbox and then a new
+// Sends `script` to the in-client executor: writes the write API's offsets and
+// roots (`api`) and the script with its length into the mailbox and then a new
 // `request_id` through `handle`, and returns at once; poll with
 // `poll_exec_script` for the answer with the same id. `sent` counts the bytes
 // written.
 bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, const ExecApi& api, bool loop,
-                      ExecResult& out, std::size_t& sent, std::string& error);
+                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
+                      std::size_t& sent, std::string& error);
 
-// Reads a running loop's mailbox through `process`: `out.output` gets the whole
-// text it printed so far, and `out.writes` and `out.thread_id` its counters;
-// `finished` is true when the loop ended (done or failed), with `out.error`
-// saying why when it failed.
-bool poll_exec_loop(const Process& process, std::uintptr_t mailbox, std::uint32_t request_id,
-                     ExecResult& out, bool& finished);
+// Sends `script` as a loop in the mailbox's slot `slot`: writes the write
+// API's offsets and roots, the slot's state as running, its output length and
+// error cleared, its stop flag as 0, the script and its length, and then the
+// slot's new `request_id`, all through `handle`, and returns at once; poll with
+// `read_exec_slot` for its state, prints, writes and error. `sent` counts the
+// bytes written.
+bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
+                     std::string_view script, std::uint32_t request_id, const ExecApi& api,
+                     ExecResult& out, std::size_t& sent, std::string& error);
+
+// Reads the mailbox header and one loop slot through `process`: `started` is
+// true once the executor has the loop (the slot is active) or has ended it,
+// `finished` once the loop ended (done or failed); `out.output` gets the prints
+// so far, `out.loop_writes` its writes, `out.error` its error, and the
+// header's counters are in `out.writes`, `out.calls` and `out.thread_id`.
+bool read_exec_slot(const Process& process, std::uintptr_t mailbox, std::uint32_t slot,
+                     std::uint32_t request_id, ExecResult& out, bool& started,
+                     bool& finished);
 
 // Reads the mailbox header once: `finished` is true when the answer carries
 // `request_id` (done or failed), and `out` gets what the script printed or its

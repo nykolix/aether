@@ -524,8 +524,8 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
 }
 
 bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, const ExecApi& api, bool loop,
-                      ExecResult& out, std::size_t& sent, std::string& error) {
+                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
+                      std::size_t& sent, std::string& error) {
     sent = 0;
     error.clear();
     out = {};
@@ -543,20 +543,9 @@ bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view sc
         return false;
     }
 
-    // Whether this request runs as a background loop: set before the request
-    // id, so the executor reads it with the request.
-    const std::uint32_t loop_flag = loop ? 1u : 0u;
-    std::size_t written = 0;
-    if (sys::write_memory(handle, mailbox + ExecMailbox::kLoopOffset, &loop_flag,
-                           sizeof(loop_flag), &written) < 0 ||
-        written != sizeof(loop_flag)) {
-        error = "NtWriteVirtualMemory failed for the loop flag";
-        return false;
-    }
-
     // The write API's offsets and root instances first: the executor's Lua API
     // finds the game and writes the properties through them.
-    written = 0;
+    std::size_t written = 0;
     if (sys::write_memory(handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api),
                            &written) < 0 ||
         written != sizeof(api)) {
@@ -589,6 +578,108 @@ bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view sc
                           &request_id, sizeof(request_id), &written) < 0 ||
         written != sizeof(request_id)) {
         error = "NtWriteVirtualMemory failed for the request id";
+        return false;
+    }
+    sent += text.size();
+    return true;
+}
+
+bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
+                     std::string_view script, std::uint32_t request_id, const ExecApi& api,
+                     ExecResult& out, std::size_t& sent, std::string& error) {
+    sent = 0;
+    error.clear();
+    out = {};
+    if (handle == nullptr || mailbox == 0) {
+        error = "the executor is not running";
+        return false;
+    }
+    if (request_id == 0) {
+        error = "the request id must not be zero";
+        return false;
+    }
+    if (slot >= AETHER_EXEC_LOOP_SLOTS) {
+        error = "the loop slot is out of range";
+        return false;
+    }
+    if (script.size() > ExecMailbox::kMaxScriptBytes) {
+        error = "the script is longer than the mailbox (" +
+                std::to_string(ExecMailbox::kMaxScriptBytes) + " bytes)";
+        return false;
+    }
+    const std::uintptr_t base = mailbox + ExecMailbox::kLoopsOffset +
+                                static_cast<std::uintptr_t>(slot) * ExecMailbox::kLoopSlotSize;
+
+    // The write API's offsets and root instances first.
+    std::size_t written = 0;
+    if (sys::write_memory(handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api), &written) <
+            0 ||
+        written != sizeof(api)) {
+        error = "NtWriteVirtualMemory failed for the write API's offsets";
+        return false;
+    }
+    sent += written;
+
+    // The slot's state as running, its output length and error cleared, its
+    // writes reset and its stop flag as 0: the executor starts the loop once
+    // the slot's request id changes, and Aether waits for the slot to become
+    // active (or failed).
+    const std::uint32_t running = AETHER_EXEC_STATE_RUNNING;
+    const std::uint32_t zero = 0;
+    const char nul = '\0';
+    std::size_t written = 0;
+    if (sys::write_memory(handle, base + ExecMailbox::kLoopStateOffset, &running,
+                           sizeof(running), &written) < 0 ||
+        written != sizeof(running)) {
+        error = "NtWriteVirtualMemory failed for the loop state";
+        return false;
+    }
+    written = 0;
+    if (sys::write_memory(handle, base + ExecMailbox::kLoopOutputLengthOffset, &zero,
+                           sizeof(zero), &written) < 0 ||
+        written != sizeof(zero)) {
+        error = "NtWriteVirtualMemory failed for the loop's output length";
+        return false;
+    }
+    written = 0;
+    if (sys::write_memory(handle, base + ExecMailbox::kLoopErrorOffset, &nul, sizeof(nul),
+                           &written) < 0 ||
+        written != sizeof(nul)) {
+        error = "NtWriteVirtualMemory failed for the loop's error";
+        return false;
+    }
+    written = 0;
+    if (sys::write_memory(handle, base + ExecMailbox::kLoopStopOffset, &zero, sizeof(zero),
+                           &written) < 0 ||
+        written != sizeof(zero)) {
+        error = "NtWriteVirtualMemory failed for the loop's stop flag";
+        return false;
+    }
+
+    // The script (in the shared script area) and its length, then the slot's
+    // new request id: the executor sees the complete script when the id changes.
+    std::vector<char> text(script.begin(), script.end());
+    written = 0;
+    if (!text.empty() &&
+        (sys::write_memory(handle, mailbox + ExecMailbox::kScriptOffset, text.data(), text.size(),
+                           &written) < 0 ||
+         written != text.size())) {
+        error = "NtWriteVirtualMemory failed for the script";
+        return false;
+    }
+    const std::uint32_t script_length = static_cast<std::uint32_t>(script.size());
+    written = 0;
+    if (sys::write_memory(handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, script_length),
+                           &script_length, sizeof(script_length), &written) < 0 ||
+        written != sizeof(script_length)) {
+        error = "NtWriteVirtualMemory failed for the script length";
+        return false;
+    }
+    written = 0;
+    if (sys::write_memory(handle, base + ExecMailbox::kLoopRequestIdOffset, &request_id,
+                           sizeof(request_id), &written) < 0 ||
+        written != sizeof(request_id)) {
+        error = "NtWriteVirtualMemory failed for the loop's request id";
         return false;
     }
     sent += text.size();
@@ -654,43 +745,60 @@ bool poll_exec_script(const Process& process, std::uintptr_t mailbox, std::uint3
     return true;
 }
 
-bool poll_exec_loop(const Process& process, std::uintptr_t mailbox, std::uint32_t request_id,
-                     ExecResult& out, bool& finished) {
+bool read_exec_slot(const Process& process, std::uintptr_t mailbox, std::uint32_t slot,
+                     std::uint32_t request_id, ExecResult& out, bool& started,
+                     bool& finished) {
+    started = false;
     finished = false;
+    out.output.clear();
+    out.error.clear();
+    out.loop_writes = 0;
+    if (slot >= AETHER_EXEC_LOOP_SLOTS) return false;
     ExecHeader header{};
     if (!process.read(mailbox, &header, sizeof(header))) return false;
     if (header.magic != ExecHeader::kMagic) return false;
     out.writes = header.writes;
     out.thread_id = header.thread_id;
     out.calls = header.calls;
-    out.error.clear();
-    out.output.clear();
-    if (header.request_id != request_id) return true;
 
-    // What the loop printed so far (its prints are appended to the same output
-    // buffer while it runs).
-    const std::size_t length = (std::min)(static_cast<std::size_t>(header.output_length),
-                                          sizeof(ExecMailbox::output) - 1);
+    // The slot's fixed fields: its request id, active flag, stop flag, state,
+    // output length and writes.
+    const std::uintptr_t base = mailbox + ExecMailbox::kLoopsOffset +
+                                static_cast<std::uintptr_t>(slot) * ExecMailbox::kLoopSlotSize;
+    struct SlotHeader {
+        std::uint32_t request_id;
+        std::uint32_t active;
+        std::uint32_t stop;
+        std::uint32_t request_state;
+        std::uint32_t output_length;
+        std::uint32_t writes;
+    };
+    static_assert(sizeof(SlotHeader) == 24, "loop slot header layout");
+    SlotHeader sh{};
+    if (!process.read(base, &sh, sizeof(sh))) return false;
+    if (sh.request_id != request_id) return true;  // not our loop (yet)
+    out.loop_writes = sh.writes;
+    // Started: the executor has it (its slot is active) or has ended it (a
+    // script that returned at once or failed to load).
+    started = sh.active != 0 || sh.request_state != AETHER_EXEC_STATE_RUNNING;
+    finished = sh.active == 0 && (sh.request_state == AETHER_EXEC_STATE_DONE ||
+                                   sh.request_state == AETHER_EXEC_STATE_FAILED);
+
+    // What the loop printed so far.
+    const std::size_t length = (std::min)(static_cast<std::size_t>(sh.output_length),
+                                          sizeof(ExecLoopSlot::output) - 1);
     if (length > 0) {
-        char text[sizeof(ExecMailbox::output)] = {};
-        if (process.read(mailbox + ExecMailbox::kOutputOffset, text, length)) {
+        char text[sizeof(ExecLoopSlot::output)] = {};
+        if (process.read(base + ExecMailbox::kLoopOutputOffset, text, length)) {
             out.output.assign(text, text_length(text, length));
         }
     }
-
-    if (header.failed != 0 || header.request_state == AETHER_EXEC_STATE_FAILED) {
-        finished = true;
-        out.test_ran = false;
+    if (sh.request_state == AETHER_EXEC_STATE_FAILED) {
         char text[256] = {};
-        if (process.read(mailbox + ExecMailbox::kErrorOffset, text, sizeof(text))) {
+        if (process.read(base + ExecMailbox::kLoopErrorOffset, text, sizeof(text))) {
             out.error.assign(text, text_length(text, sizeof(text)));
         }
         if (out.error.empty()) out.error = "the loop failed";
-        return true;
-    }
-    if (header.request_state == AETHER_EXEC_STATE_DONE) {
-        finished = true;
-        out.test_ran = true;
     }
     return true;
 }
