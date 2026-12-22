@@ -214,10 +214,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `--stealth` prints what was applied.
 - `src/reexec.cpp` - running from a neutral-named copy: at startup, when this
   executable's own file name contains "aether" or "executor" (any case), it is
-  copied to a Windows-looking name in the temp folder (`RuntimeBroker.exe`, then
-  `RuntimeBroker2.exe` ... `RuntimeBroker9.exe` when that exists), started with the
+  copied to a Windows-looking name in the temp folder, started with the
   same arguments in the same console, and the original logs the switch and
-  exits; a stale copy from an earlier run (a name that already exists) is
+  exits; the names (`RuntimeBroker.exe` ... `RuntimeBroker9.exe`) are tried
+  from a random start position, wrapping around, and the log says which start
+  was picked; a stale copy from an earlier run (a name that already exists) is
   deleted first (`DeleteFileW`) and copied again, a copy that is still running
   refuses the delete and the next name is tried, and the report says whether a
   stale copy was replaced; when the copy or the start fails, it is logged and
@@ -524,8 +525,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     of what a YARA ruleset on the machine would match.
 23. **The neutral-named copy is one copy, made once.** The switch only happens
     when the loader's own file name contains "aether" or "executor"; it copies
-    the executable to the temp folder (`RuntimeBroker.exe`, then
-    `RuntimeBroker2.exe` ... `RuntimeBroker9.exe`), starts the copy with the
+    the executable to the temp folder (`RuntimeBroker.exe` ... `RuntimeBroker9.exe`,
+    tried from a random start position, wrapping around, so the name is not
+    always the first), starts the copy with the
     same arguments, and exits - the copy's name has no telltale word, so it
     does not copy itself again. A name that already exists is a stale copy
     from an earlier run: it is deleted and copied over, and a copy that is
@@ -840,6 +842,14 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     line is the number of wide literals XORed, next to the narrow literals; the
     self-check's `wide` hits show what a wide string scan still finds (the file
     on disk and any wide copy in the heap).
+45. **A random start is one draw per run, not a shuffle of every name.** The
+    copy tries the nine `RuntimeBroker<N>.exe` names from one random start
+    position and wraps around in order, so the names tried after it are still
+    the next ones in the list (a stale or locked name is skipped the same way),
+    the start is logged (`starting the neutral copy names at ...`) and not kept
+    in the report, and the report only names the file that was used; the draw
+    uses the loader's own seeded random so two runs can still pick the same
+    start, and the name a copy runs under is still one of the same nine names.
 
 ## Build
 

