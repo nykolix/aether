@@ -29,6 +29,12 @@ std::string base_name(std::string_view path) {
     return slash == std::string_view::npos ? std::string(path) : std::string(path.substr(slash + 1));
 }
 
+std::size_t text_length(const char* text, std::size_t max_length) {
+    std::size_t length = 0;
+    while (length < max_length && text[length] != '\0') ++length;
+    return length;
+}
+
 // A NUL-terminated string inside the image buffer at an RVA.
 bool image_string(const std::vector<std::uint8_t>& image, std::size_t rva, std::string& out,
                   std::size_t max_length = 256) {
@@ -464,7 +470,7 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
         finished = true;
         out.test_ran = false;
         out.error.clear();
-        const std::size_t length = strnlen(box.error, sizeof(box.error));
+        const std::size_t length = text_length(box.error, sizeof(box.error));
         out.error.assign(box.error, length);
         if (out.error.empty()) out.error = "the executor failed";
         return true;
@@ -472,7 +478,7 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
     if (box.loaded != 0) {
         finished = true;
         out.test_ran = true;
-        const std::size_t length = strnlen(box.output, sizeof(box.output));
+        const std::size_t length = text_length(box.output, sizeof(box.output));
         out.output.assign(box.output, length);
         if (out.output.empty()) out.output = "(no output)\n";
         return true;

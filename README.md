@@ -99,11 +99,12 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `src/exec_mailbox.h`). Nothing is added to the client's module list. On
   failure everything mapped is freed again.
 - `src/exec_payload.cpp` - the in-client executor image (`aether-exec.dll`, built
-  with the static runtime so it imports only `kernel32`): its exported entry
-  `AetherExecMain` (the injected thread starts there, `rcx` = the mailbox)
-  starts a Luau state, registers `print` to write into the mailbox, runs the
-  built-in test script `print("aether")`, writes `loaded` (or `failed` and the
-  error) into the mailbox, then waits on the stop flag.
+  with the static runtime so it imports only `kernel32`): the injected thread
+  starts at its PE entry point (`_DllMainCRTStartup`), whose first argument is
+  the mailbox Aether passed; `DllMain` recognises it by its magic and runs the
+  bootstrap: starts a Luau state, registers `print` to write into the mailbox,
+  runs the built-in test script `print("aether")`, writes `loaded` (or `failed`
+  and the error) into the mailbox, then waits on the stop flag.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
   `aether.offsets`): plain text with a `version=<client version>` line beside
   the offsets, which are in the `--offsets` form
