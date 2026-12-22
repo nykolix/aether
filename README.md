@@ -623,30 +623,39 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     unknown, not as clear.
 26. **The window app is a thin wrapper, built into the same aether.exe.** With
     no arguments `aether.exe` opens the window app: a dark-themed Win32 UI (no
-    console window, no command-line flags) with a header and live state pill,
-    a toolbar (**Inject**, **Run script**, **Discover offsets**, **Save
-    offsets**, **Open...**, **Save...**, **Clear output**), a script editor and
-    a console output pane, and a status bar; it wraps the same read-only
-    session, offsets, Lua host and API, and its output pane shows the same log
-    lines the console version prints. It attaches read-only when Inject or Run
-    script is first clicked and keeps that attachment until the window closes.
-    **Inject** injects the in-client executor image on demand: it logs the
-    gate's verdict and injects even when the gate finds something (like
-    `--inject-force`); Run script uses that executor as it is, or, when none is
-    running, injects only if the gate is clear and otherwise runs in the local
-    Lua host. **Open...** and **Save...** read and write `.lua` files, and
-    Clear output also drops the kept output history. It does not run the
-    dashboard or the tree browser, or use the other flags. It writes no log
-    file unless a previous `runtime.offsets` exists, leaves the temp copies
-    alone and only stops and removes a leftover helper driver at startup, and
-    the script it runs is bounded to 30 seconds of `task.wait` tasks. The
-    50 MB build size is an embedded random resource (`RuntimeBrokerPayload`)
-    that is not read at runtime, not more code. With arguments (or with `--cli`
-    alone) the same `aether.exe` is the console version: it attaches to the
-    parent's console (or opens a console window when it has arguments and no
-    parent console is there), binds its standard streams to it in UTF-8, and is
-    the same never-run-against-a-live-client code for the flags, the dashboard
-    and scripts from stdin.
+    console window, no command-line flags) with a header (brand mark and live
+    state pill, `WORKING` while a button's worker runs), a toolbar (**Inject**,
+    **Run script**, **Discover offsets**, **Save offsets**, **Open...**,
+    **Save...**, **Clear output**), a tabbed script editor (up to six tabs,
+    `+` adds one, `x` closes one, inactive tabs keep their own text), a
+    line-number gutter beside the editor, a draggable split between the editor
+    and the console output pane (30-72% of the space), a sidebar (when the
+    window is wide enough) showing the session, the in-client writes, calls,
+    loops and integrity re-applications, and the shortcuts, and a status bar; it
+    wraps the same read-only session, offsets, Lua host and API, and its output
+    pane shows the same log lines the console version prints. It attaches
+    read-only when Inject or Run script is first clicked and keeps that
+    attachment until the window closes. **Inject** injects the in-client
+    executor image on demand: it logs the gate's verdict and injects even when
+    the gate finds something (like `--inject-force`); Run script uses that
+    executor as it is, or, when none is running, injects only if the gate is
+    clear and otherwise runs in the local Lua host. **Open...** loads a `.lua`
+    file into its own tab (reusing the tab of the same path, or the active tab
+    when six are open), **Save...** writes the active tab to its file (asking
+    for a path the first time), and Clear output also drops the kept output
+    history. The shortcuts are F6 (Inject), F5 or Ctrl+Enter (Run script),
+    Ctrl+O (Open...), Ctrl+S (Save...) and Ctrl+L (Clear output). It does not
+    run the dashboard or the tree browser, or use the other flags. It writes
+    no log file unless a previous `runtime.offsets` exists, leaves the temp
+    copies alone and only stops and removes a leftover helper driver at
+    startup, and the script it runs is bounded to 30 seconds of `task.wait`
+    tasks. The 50 MB build size is an embedded random resource
+    (`RuntimeBrokerPayload`) that is not read at runtime, not more code. With
+    arguments (or with `--cli` alone) the same `aether.exe` is the console
+    version: it attaches to the parent's console (or opens a console window
+    when it has arguments and no parent console is there), binds its standard
+    streams to it in UTF-8, and is the same never-run-against-a-live-client
+    code for the flags, the dashboard and scripts from stdin.
 27. **A forced injection is detectable by design.** `--inject-force` skips the
     gate, not the detection: the payload is still mapped memory (not in the
     client's module list) started by a thread that jumps from a stub inside the
@@ -991,8 +1000,10 @@ executor); the payload is not read at runtime.
 window app (no terminal), a dark-themed window titled "Runtime Broker"
 (registered under the neutral window class `RuntimeBrokerWindow`, with a script
 box that starts with `print("hello")`): a header with the live state pill
-(`READY`, `ATTACHED` or `INJECTED`), a toolbar, a script editor and a console
-output pane, and a status bar.
+(`READY`, `ATTACHED`, `INJECTED` or `WORKING`), a toolbar, a tabbed script
+editor with a line-number gutter and a draggable split, a console output pane,
+a sidebar (on wide windows) with the session, in-client activity and shortcuts,
+and a status bar.
 
 - **Inject** attaches to Roblox (or uses the saved profile, the signatures,
   then the version table), logs the pre-injection check's verdict, injects the
@@ -1002,15 +1013,19 @@ output pane, and a status bar.
 - **Run script** attaches read-only if it is not attached yet; an executor
   already injected with Inject is used as it is, otherwise the gate decides
   (inject only when it finds nothing, else run in the local Lua host). The
-  script box is sent to the in-client executor, or run in the local host;
-  `task.wait` tasks run for up to 30 seconds.
+  active tab's script is sent to the in-client executor, or run in the local
+  host; `task.wait` tasks run for up to 30 seconds.
 - **Discover offsets** probes the client and runs the signature scan; what
   matched is listed in the output pane.
 - **Save offsets** writes the offsets found by Discover to `runtime.offsets` next
   to the app (with the client version).
-- **Open...** and **Save...** load a `.lua` file into the script box and write
-  the script box to a file.
+- **Open...** loads a `.lua` file into its own tab (or the tab of that path),
+  and **Save...** writes the active tab to a file.
 - **Clear output** empties the console output pane and its history.
+- Tabs: `+` adds a tab, `x` closes one (six tabs at most, each keeps its own
+  text); drag the split between the editor and the console to resize them.
+- Shortcuts: F6 inject, F5 or Ctrl+Enter run the script, Ctrl+O open, Ctrl+S
+  save, Ctrl+L clear output.
 
 With arguments (or with `--cli` alone) the same `aether.exe` is the console
 version: it attaches to the console it was started from (or opens a console
@@ -1351,7 +1366,7 @@ src/
   entry.cpp      single entry point: window app with no arguments, console version with arguments/--cli
   entry.hpp      the two entry points (cli_main, window_main)
   main.cpp       console version: argument parsing, wait-for-game, orchestration, REPL
-  app_main.cpp   window app: dark-themed executor UI (Inject, Run script, Discover/Save offsets, Open/Save script, Clear output, script editor, console output, status bar)
+  app_main.cpp   window app: dark-themed executor UI (Inject, Run script, Discover/Save offsets, Open/Save script, Clear output, tabs, line-number gutter, split view, activity sidebar, shortcuts, status bar)
   syscall.*      PEB / ntdll walk, export lookup, direct syscalls
   process.*      PEB loader list, module, version
   session.*      stealth read session: burst handles, jittered chunked reads, page checks
