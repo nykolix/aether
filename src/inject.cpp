@@ -310,11 +310,10 @@ InjectedPayload::~InjectedPayload() {
 bool InjectedPayload::start(const Process& process, std::string& error) {
     remove();
 
-    const std::uint32_t terminate_ssn = sys::syscall_number_of("NtTerminateThread");
-    if (terminate_ssn == 0) {
-        error = "NtTerminateThread was not found in ntdll";
-        return false;
-    }
+    // The executor image: aether-exec.dll (the Luau VM plus the bootstrap).
+    std::vector<std::uint8_t> image;
+    std::string image_path;
+    if (!load_exec_image(image, image_path, error)) return false;
 
     HANDLE handle = nullptr;
     const auto opened = sys::open_process(
@@ -324,29 +323,30 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
         return false;
     }
 
+    ExecResult result;
+    result.image_path = image_path;
     std::uintptr_t remote = 0;
-    if (sys::allocate_memory(handle, &remote, PayloadImage::kPageSize, PAGE_EXECUTE_READWRITE) < 0 ||
-        remote == 0) {
-        error = "NtAllocateVirtualMemory failed for the payload";
+    std::uintptr_t image_size = 0;
+    std::uintptr_t mailbox = 0;
+    if (!map_exec_image(process, handle, image, remote, image_size, mailbox, result, error)) {
         sys::close(handle);
         return false;
     }
 
-    const std::vector<std::uint8_t> page = PayloadImage::build(terminate_ssn);
-    std::size_t written = 0;
-    if (sys::write_memory(handle, remote, page.data(), page.size(), &written) < 0 ||
-        written != page.size()) {
-        error = "NtWriteVirtualMemory failed for the payload";
-        sys::free_memory(handle, remote, PayloadImage::kPageSize);
+    const std::uintptr_t entry = exec_image_entry(image, remote);
+    if (entry == 0) {
+        error = "the executor image has no entry point";
+        sys::free_memory(handle, mailbox, kMailboxPageSize);
+        sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
         sys::close(handle);
         return false;
     }
 
     HANDLE thread = nullptr;
-    if (sys::create_thread(handle, remote, remote + PayloadImage::kBlockOffset, &thread) < 0 ||
-        !thread) {
-        error = "NtCreateThreadEx failed for the payload";
-        sys::free_memory(handle, remote, PayloadImage::kPageSize);
+    if (sys::create_thread(handle, entry, mailbox, &thread) < 0 || !thread) {
+        error = "NtCreateThreadEx failed for the executor image";
+        sys::free_memory(handle, mailbox, kMailboxPageSize);
+        sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
         sys::close(handle);
         return false;
     }
@@ -354,20 +354,23 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     handle_ = handle;
     thread_ = thread;
     remote_ = remote;
+    image_size_ = image_size;
+    mailbox_ = mailbox;
     ready_ = false;
+    result_ = result;
 
-    // Wait until the payload reports ready: it writes kReadyMagic into its host
-    // block, which is read back through the read session.
+    // Wait until the mailbox says the Luau state started and the built-in test
+    // script ran (or failed): read back through the read session.
     for (std::uint32_t waited = 0; waited <= kPayloadWaitMs; waited += kPayloadPollMs) {
-        std::uint32_t value = 0;
-        if (process.read(remote + PayloadImage::kReadyOffset, value) &&
-            value == PayloadImage::kReadyMagic) {
-            ready_ = true;
-            return true;
+        bool finished = false;
+        if (read_exec_mailbox(process, mailbox_, result_, finished) && finished) {
+            ready_ = result_.test_ran;
+            if (!result_.test_ran) error = result_.error;
+            return result_.test_ran;
         }
         Sleep(kPayloadPollMs);
     }
-    error = "the payload did not report ready";
+    error = "the executor image did not report the test script in time";
     return false;
 }
 
@@ -375,38 +378,41 @@ void InjectedPayload::remove() {
     if (handle_ == nullptr) {
         thread_ = nullptr;
         remote_ = 0;
+        image_size_ = 0;
+        mailbox_ = 0;
         ready_ = false;
         return;
     }
 
-    if (remote_ != 0) {
-        // Tell the payload to stop: it ends its thread with NtTerminateThread.
-        const std::uint32_t stop = 1;
-        std::size_t written = 0;
-        sys::write_memory(handle_, remote_ + PayloadImage::kStopOffset, &stop, sizeof(stop),
-                          &written);
-        bool ended = false;
+    bool ended = true;
+    if (mailbox_ != 0) {
+        // Tell the executor's thread to stop: it ends after its loop.
+        write_exec_stop(handle_, mailbox_);
         if (thread_ != nullptr) {
             const auto status = sys::wait(thread_, kPayloadWaitMs);
             ended = static_cast<std::uint32_t>(status) != kStatusTimeout;
         }
-        if (ended) {
-            // Its thread has ended, so its page can be removed.
-            sys::free_memory(handle_, remote_, PayloadImage::kPageSize);
-        } else {
-            LOG_WARN("payload: its thread did not end, leaving its page at 0x%llX",
-                     static_cast<unsigned long long>(remote_));
-        }
     }
-
     if (thread_ != nullptr) {
         sys::close(thread_);
         thread_ = nullptr;
     }
+    if (ended) {
+        if (mailbox_ != 0) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
+        if (remote_ != 0 && image_size_ != 0) {
+            sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
+        }
+    } else {
+        LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX",
+                 static_cast<unsigned long long>(remote_));
+    }
+    mailbox_ = 0;
+    remote_ = 0;
+    image_size_ = 0;
+    ready_ = false;
+
     sys::close(handle_);
     handle_ = nullptr;
-    remote_ = 0;
-    ready_ = false;
 }
 
 }  // namespace aether

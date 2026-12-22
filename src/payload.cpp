@@ -1,41 +1,492 @@
 #include "payload.hpp"
 
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+#include "syscall.hpp"
+
 namespace aether {
+namespace {
 
-std::vector<std::uint8_t> PayloadImage::build(std::uint32_t terminate_ssn) {
-    std::vector<std::uint8_t> page(kPageSize, 0);
+char fold(char c) {
+    if (c >= 'A' && c <= 'Z') return static_cast<char>(c - 'A' + 'a');
+    return c;
+}
 
-    // Entry code, x64, position independent (rcx = the host block):
-    //   mov eax, kReadyMagic
-    //   mov dword ptr [rcx], eax      ; report ready
-    // loop:
-    //   cmp dword ptr [rcx+4], 0      ; the stop flag
-    //   je loop
-    //   xor edx, edx                  ; NtTerminateThread(NULL, 0)
-    //   xor r10d, r10d
-    //   mov eax, dword ptr [rcx+8]    ; its syscall number
-    //   syscall
-    //   jmp $
-    const std::uint8_t code[] = {
-        0xB8, 0x01, 0x2B, 0x7E, 0xA3,  // mov eax, 0xA37E2B01 (kReadyMagic)
-        0x89, 0x01,                    // mov dword ptr [rcx], eax
-        0x83, 0x79, 0x04, 0x00,        // cmp dword ptr [rcx+4], 0
-        0x74, 0xFA,                    // je -6 (back to the cmp)
-        0x31, 0xD2,                    // xor edx, edx
-        0x45, 0x31, 0xD2,              // xor r10d, r10d
-        0x8B, 0x41, 0x08,              // mov eax, dword ptr [rcx+8]
-        0x0F, 0x05,                    // syscall
-        0xEB, 0xFE,                    // jmp $
-    };
-    std::memcpy(page.data(), code, sizeof(code));
+bool same_ci(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (fold(a[i]) != fold(b[i])) return false;
+    }
+    return true;
+}
 
-    HostBlock block{};
-    block.ready = 0;
-    block.stop = 0;
-    block.terminate_ssn = terminate_ssn;
-    std::memcpy(block.tag, "aether-luau-host", 16);  // fits in char[24], NUL padded
-    std::memcpy(page.data() + kBlockOffset, &block, sizeof(block));
-    return page;
+std::string base_name(std::string_view path) {
+    const std::size_t slash = path.find_last_of("\\/");
+    return slash == std::string_view::npos ? std::string(path) : std::string(path.substr(slash + 1));
+}
+
+// A NUL-terminated string inside the image buffer at an RVA.
+bool image_string(const std::vector<std::uint8_t>& image, std::size_t rva, std::string& out,
+                  std::size_t max_length = 256) {
+    out.clear();
+    if (rva >= image.size()) return false;
+    for (std::size_t i = 0; i < max_length && rva + i < image.size(); ++i) {
+        const char c = static_cast<char>(image[rva + i]);
+        if (c == '\0') return !out.empty();
+        out += c;
+    }
+    return false;
+}
+
+// Finds a loaded module of the client by its file name (case-insensitive).
+bool find_module(const std::vector<Process::LoadedModule>& modules, const std::string& dll_name,
+                 std::uintptr_t& out) {
+    const std::string wanted = base_name(dll_name);
+    for (const Process::LoadedModule& module : modules) {
+        const std::string name = base_name(wide_to_utf8(module.name));
+        if (name.empty()) continue;
+        if (same_ci(name, wanted)) {
+            out = module.base;
+            return true;
+        }
+        // Import tables sometimes carry a different case or no ".dll" suffix.
+        if (wanted.size() > 4 && same_ci(wanted.substr(0, wanted.size() - 4), name)) {
+            out = module.base;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The export directory of a client module.
+bool read_exports_directory(const Process& process, std::uintptr_t module_base,
+                            IMAGE_EXPORT_DIRECTORY& out) {
+    out = {};
+    IMAGE_DOS_HEADER dos{};
+    if (!process.read(module_base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE) {
+        return false;
+    }
+    IMAGE_NT_HEADERS64 nt{};
+    if (!process.read(module_base + dos.e_lfanew, &nt, sizeof(nt)) ||
+        nt.Signature != IMAGE_NT_SIGNATURE) {
+        return false;
+    }
+    const auto& directory = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (directory.VirtualAddress == 0 || directory.Size == 0) return false;
+    return process.read(module_base + directory.VirtualAddress, &out, sizeof(out));
+}
+
+// An export of a client module by name: read out of the target's PE exports
+// (forwarded exports are not followed).
+bool resolve_export(const Process& process, std::uintptr_t module_base, const char* name,
+                    std::uintptr_t& out) {
+    IMAGE_DOS_HEADER dos{};
+    if (!process.read(module_base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE) {
+        return false;
+    }
+    IMAGE_NT_HEADERS64 nt{};
+    if (!process.read(module_base + dos.e_lfanew, &nt, sizeof(nt)) ||
+        nt.Signature != IMAGE_NT_SIGNATURE) {
+        return false;
+    }
+    const auto& directory = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (directory.VirtualAddress == 0 || directory.Size == 0) return false;
+
+    IMAGE_EXPORT_DIRECTORY exports{};
+    if (!read_exports_directory(process, module_base, exports)) return false;
+    for (DWORD i = 0; i < exports.NumberOfNames && i < 100000; ++i) {
+        DWORD name_rva = 0;
+        if (!process.read(module_base + exports.AddressOfNames + i * sizeof(DWORD), &name_rva)) {
+            return false;
+        }
+        std::string candidate;
+        if (!process.read_c_string(module_base + name_rva, candidate, 256)) continue;
+        if (candidate != name) continue;
+        WORD ordinal = 0;
+        if (!process.read(module_base + exports.AddressOfNameOrdinals + i * sizeof(WORD),
+                          &ordinal)) {
+            return false;
+        }
+        DWORD function_rva = 0;
+        if (!process.read(module_base + exports.AddressOfFunctions + ordinal * sizeof(DWORD),
+                          &function_rva)) {
+            return false;
+        }
+        if (function_rva >= directory.VirtualAddress &&
+            function_rva < directory.VirtualAddress + directory.Size) {
+            return false;  // a forwarded export: not followed
+        }
+        out = module_base + function_rva;
+        return true;
+    }
+    return false;
+}
+
+struct ParsedImage {
+    const IMAGE_NT_HEADERS64* nt = nullptr;
+    const IMAGE_SECTION_HEADER* sections = nullptr;
+    std::size_t size_of_image = 0;
+    std::uintptr_t preferred_base = 0;
+};
+
+bool parse_image(const std::vector<std::uint8_t>& image, ParsedImage& out) {
+    out = {};
+    if (image.size() < sizeof(IMAGE_DOS_HEADER)) return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image.data());
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    const std::size_t nt_offset = static_cast<std::size_t>(dos->e_lfanew);
+    if (nt_offset + sizeof(IMAGE_NT_HEADERS64) > image.size()) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image.data() + nt_offset);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) return false;
+    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+
+    out.nt = nt;
+    out.sections = IMAGE_FIRST_SECTION(nt);
+    out.size_of_image = nt->OptionalHeader.SizeOfImage;
+    out.preferred_base = static_cast<std::uintptr_t>(nt->OptionalHeader.ImageBase);
+    return out.size_of_image > 0;
+}
+
+void free_remote(HANDLE handle, std::uintptr_t& base, std::uintptr_t& size) {
+    if (base != 0 && size != 0) sys::free_memory(handle, base, static_cast<std::size_t>(size));
+    base = 0;
+    size = 0;
+}
+
+// Applies the base relocations (only IMAGE_REL_BASED_DIR64) for `delta`.
+bool apply_relocations(const Process& process, HANDLE handle, const ParsedImage& parsed,
+                       const std::vector<std::uint8_t>& image, std::uintptr_t base,
+                       std::uintptr_t delta, ExecResult& out, std::string& error) {
+    const auto& directory = parsed.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    if (directory.VirtualAddress == 0 || directory.Size == 0 || delta == 0) return true;
+    if (directory.VirtualAddress >= image.size()) return true;
+
+    std::size_t offset = directory.VirtualAddress;
+    const std::size_t end = (std::min)(static_cast<std::size_t>(directory.VirtualAddress) +
+                                           static_cast<std::size_t>(directory.Size),
+                                       image.size());
+    while (offset + sizeof(IMAGE_BASE_RELOCATION) <= end) {
+        IMAGE_BASE_RELOCATION block{};
+        std::memcpy(&block, image.data() + offset, sizeof(block));
+        if (block.SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION)) break;
+        const std::size_t entries =
+            (block.SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(WORD);
+        for (std::size_t i = 0; i < entries && out.relocations < 100000; ++i) {
+            WORD entry = 0;
+            const std::size_t at = offset + sizeof(IMAGE_BASE_RELOCATION) + i * sizeof(WORD);
+            if (at + sizeof(WORD) > image.size()) break;
+            std::memcpy(&entry, image.data() + at, sizeof(entry));
+            const WORD type = static_cast<WORD>(entry >> 12);
+            const WORD inside = static_cast<WORD>(entry & 0x0FFF);
+            if (type != IMAGE_REL_BASED_DIR64) continue;
+            const std::uintptr_t address = base + block.VirtualAddress + inside;
+            std::uintptr_t value = 0;
+            if (!process.read(address, value)) {
+                error = "could not read a relocation slot at 0x" +
+                        std::to_string(static_cast<unsigned long long>(address));
+                return false;
+            }
+            value += delta;
+            std::size_t written = 0;
+            if (sys::write_memory(handle, address, &value, sizeof(value), &written) < 0 ||
+                written != sizeof(value)) {
+                error = "could not write a relocation slot";
+                return false;
+            }
+            ++out.relocations;
+        }
+        if (block.SizeOfBlock == 0) break;
+        offset += block.SizeOfBlock;
+    }
+    return true;
+}
+
+// Resolves the imports against the client's loaded modules and writes the
+// import address table.
+bool resolve_imports(const Process& process, HANDLE handle, const ParsedImage& parsed,
+                     const std::vector<std::uint8_t>& image, std::uintptr_t base,
+                     ExecResult& out, std::string& error) {
+    const auto& directory = parsed.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (directory.VirtualAddress == 0 || directory.Size == 0) return true;
+    if (directory.VirtualAddress >= image.size()) return true;
+
+    std::vector<Process::LoadedModule> modules;
+    if (!process.modules(modules)) {
+        error = "could not read the client's loaded modules to resolve the imports";
+        return false;
+    }
+
+    std::size_t offset = directory.VirtualAddress;
+    while (offset + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= image.size()) {
+        IMAGE_IMPORT_DESCRIPTOR descriptor{};
+        std::memcpy(&descriptor, image.data() + offset, sizeof(descriptor));
+        if (descriptor.Name == 0 && descriptor.FirstThunk == 0) break;
+
+        std::string dll_name;
+        if (!image_string(image, descriptor.Name, dll_name)) {
+            error = "the executor image has a nameless import module";
+            return false;
+        }
+        std::uintptr_t module_base = 0;
+        if (!find_module(modules, dll_name, module_base)) {
+            error = "the executor image imports " + dll_name + ", which is not loaded in the client";
+            return false;
+        }
+
+        const std::size_t lookup = descriptor.OriginalFirstThunk != 0
+                                       ? static_cast<std::size_t>(descriptor.OriginalFirstThunk)
+                                       : static_cast<std::size_t>(descriptor.FirstThunk);
+        const std::size_t iat = static_cast<std::size_t>(descriptor.FirstThunk);
+        for (std::size_t i = 0; i < 65536 && lookup + (i + 1) * sizeof(std::uint64_t) <= image.size();
+             ++i) {
+            std::uint64_t thunk = 0;
+            std::memcpy(&thunk, image.data() + lookup + i * sizeof(std::uint64_t), sizeof(thunk));
+            if (thunk == 0) break;
+
+            std::uintptr_t resolved = 0;
+            if ((thunk & 0x8000000000000000ull) != 0) {
+                // Imported by ordinal.
+                IMAGE_EXPORT_DIRECTORY exports{};
+                if (!read_exports_directory(process, module_base, exports)) {
+                    error = "could not read " + dll_name + "'s exports";
+                    return false;
+                }
+                const std::size_t ordinal = static_cast<std::size_t>(thunk & 0xFFFF);
+                if (ordinal < exports.Base ||
+                    ordinal >= exports.Base + exports.NumberOfFunctions) {
+                    error = "an ordinal import of " + dll_name + " is out of range";
+                    return false;
+                }
+                DWORD function_rva = 0;
+                if (!process.read(module_base + exports.AddressOfFunctions +
+                                      (ordinal - exports.Base) * sizeof(DWORD),
+                                  &function_rva)) {
+                    error = "could not read an ordinal import of " + dll_name;
+                    return false;
+                }
+                resolved = module_base + function_rva;
+            } else {
+                std::string function_name;
+                if (!image_string(image, static_cast<std::size_t>(thunk & 0xFFFFFFFFu) +
+                                            sizeof(WORD),
+                                  function_name)) {
+                    error = "the executor image has a nameless import in " + dll_name;
+                    return false;
+                }
+                if (!resolve_export(process, module_base, function_name.c_str(), resolved)) {
+                    error = "the executor image imports " + dll_name + "!" + function_name +
+                            ", which was not found";
+                    return false;
+                }
+            }
+            std::size_t written = 0;
+            if (sys::write_memory(handle, base + iat + i * sizeof(std::uintptr_t), &resolved,
+                                  sizeof(resolved), &written) < 0 ||
+                written != sizeof(resolved)) {
+                error = "could not write the import address table";
+                return false;
+            }
+            ++out.imports;
+        }
+        offset += sizeof(IMAGE_IMPORT_DESCRIPTOR);
+    }
+    return true;
+}
+
+std::uint32_t section_protection(std::uint32_t characteristics) {
+    if ((characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) return PAGE_EXECUTE_READ;
+    if ((characteristics & IMAGE_SCN_MEM_WRITE) != 0) return PAGE_READWRITE;
+    return PAGE_READONLY;
+}
+
+}  // namespace
+
+bool load_exec_image(std::vector<std::uint8_t>& image, std::string& path_out, std::string& error) {
+    image.clear();
+    path_out.clear();
+    error.clear();
+
+    wchar_t module_path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, module_path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        error = "could not find the loader's own folder";
+        return false;
+    }
+    std::filesystem::path path(std::wstring(module_path, length));
+    path = path.parent_path() / L"aether-exec.dll";
+    path_out = wide_to_utf8(path.wstring());
+
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        error = "the executor image \"" + path_out + "\" was not found next to aether.exe";
+        return false;
+    }
+    constexpr std::size_t kMaxImage = 64u * 1024u * 1024u;
+    unsigned char buffer[64u * 1024u];
+    while (image.size() < kMaxImage) {
+        stream.read(reinterpret_cast<char*>(buffer), sizeof(buffer));
+        const std::streamsize got = stream.gcount();
+        if (got <= 0) break;
+        const std::size_t room = kMaxImage - image.size();
+        const std::size_t take = (std::min)(static_cast<std::size_t>(got), room);
+        image.insert(image.end(), buffer, buffer + take);
+        if (static_cast<std::size_t>(got) < sizeof(buffer)) break;
+    }
+    if (image.empty()) {
+        error = "the executor image \"" + path_out + "\" is empty";
+        return false;
+    }
+    ParsedImage parsed;
+    if (!parse_image(image, parsed)) {
+        error = "the executor image \"" + path_out + "\" is not a 64-bit PE image";
+        return false;
+    }
+    return true;
+}
+
+std::uintptr_t exec_image_entry(const std::vector<std::uint8_t>& image, std::uintptr_t base) {
+    ParsedImage parsed;
+    if (!parse_image(image, parsed)) return 0;
+    if (parsed.nt->OptionalHeader.AddressOfEntryPoint == 0) return 0;
+    return base + parsed.nt->OptionalHeader.AddressOfEntryPoint;
+}
+
+bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std::uint8_t>& image,
+                    std::uintptr_t& base, std::uintptr_t& image_size, std::uintptr_t& mailbox,
+                    ExecResult& out, std::string& error) {
+    base = 0;
+    image_size = 0;
+    mailbox = 0;
+    out = {};
+    error.clear();
+
+    ParsedImage parsed;
+    if (!parse_image(image, parsed)) {
+        error = "the executor image is not a 64-bit PE image";
+        return false;
+    }
+    out.image_bytes = parsed.size_of_image;
+
+    // Allocate the image's memory (PAGE_READWRITE while it is written).
+    std::uintptr_t remote = 0;
+    if (sys::allocate_memory(handle, &remote, parsed.size_of_image, PAGE_READWRITE) < 0 ||
+        remote == 0) {
+        error = "NtAllocateVirtualMemory failed for the executor image";
+        return false;
+    }
+    base = remote;
+    image_size = parsed.size_of_image;
+
+    // Write the headers, then every section at its virtual address.
+    const std::size_t head = (std::min)(static_cast<std::size_t>(parsed.nt->OptionalHeader.SizeOfHeaders),
+                                        image.size());
+    std::size_t written = 0;
+    if (head > 0 &&
+        (sys::write_memory(handle, remote, image.data(), head, &written) < 0 || written != head)) {
+        error = "NtWriteVirtualMemory failed for the executor headers";
+        free_remote(handle, base, image_size);
+        return false;
+    }
+    out.head_bytes = head;
+
+    for (std::size_t i = 0; i < parsed.nt->FileHeader.NumberOfSections; ++i) {
+        const IMAGE_SECTION_HEADER& section = parsed.sections[i];
+        const std::size_t raw_size = section.SizeOfRawData;
+        const std::size_t raw_offset = section.PointerToRawData;
+        if (raw_size == 0 || raw_offset >= image.size()) continue;
+        const std::size_t take = (std::min)(raw_size, image.size() - raw_offset);
+        if (sys::write_memory(handle, remote + section.VirtualAddress, image.data() + raw_offset,
+                              take, &written) < 0 ||
+            written != take) {
+            error = "NtWriteVirtualMemory failed for a section";
+            free_remote(handle, base, image_size);
+            return false;
+        }
+        ++out.sections;
+    }
+
+    // Fix the relocations for the actual base, then resolve the imports against
+    // the client's loaded modules.
+    const std::uintptr_t delta = remote - parsed.preferred_base;
+    if (!apply_relocations(process, handle, parsed, image, remote, delta, out, error) ||
+        !resolve_imports(process, handle, parsed, image, remote, out, error)) {
+        free_remote(handle, base, image_size);
+        return false;
+    }
+
+    // Set every section's permissions (code execute-read, data read-write).
+    for (std::size_t i = 0; i < parsed.nt->FileHeader.NumberOfSections; ++i) {
+        const IMAGE_SECTION_HEADER& section = parsed.sections[i];
+        if (section.Misc.VirtualSize == 0) continue;
+        std::uintptr_t section_base = remote + section.VirtualAddress;
+        std::size_t section_size = section.Misc.VirtualSize;
+        if (sys::protect_virtual_memory(handle, &section_base, &section_size,
+                                        section_protection(section.Characteristics)) < 0) {
+            error = "NtProtectVirtualMemory failed for a section";
+            free_remote(handle, base, image_size);
+            return false;
+        }
+    }
+
+    // The mailbox page: one PAGE_READWRITE page with the magic filled in.
+    std::uintptr_t box = 0;
+    if (sys::allocate_memory(handle, &box, kMailboxPageSize, PAGE_READWRITE) < 0 || box == 0) {
+        error = "NtAllocateVirtualMemory failed for the executor mailbox";
+        free_remote(handle, base, image_size);
+        return false;
+    }
+    ExecMailbox mailbox_data{};
+    mailbox_data.magic = ExecMailbox::kMagic;
+    if (sys::write_memory(handle, box, &mailbox_data, sizeof(mailbox_data), &written) < 0 ||
+        written != sizeof(mailbox_data)) {
+        error = "NtWriteVirtualMemory failed for the executor mailbox";
+        std::uintptr_t box_size = kMailboxPageSize;
+        free_remote(handle, box, box_size);
+        free_remote(handle, base, image_size);
+        return false;
+    }
+    mailbox = box;
+    return true;
+}
+
+bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResult& out,
+                       bool& finished) {
+    finished = false;
+    ExecMailbox box{};
+    if (!process.read(mailbox, &box, sizeof(box))) return false;
+    if (box.magic != ExecMailbox::kMagic) return false;
+    if (box.failed != 0) {
+        finished = true;
+        out.test_ran = false;
+        out.error.clear();
+        const std::size_t length = strnlen(box.error, sizeof(box.error));
+        out.error.assign(box.error, length);
+        if (out.error.empty()) out.error = "the executor failed";
+        return true;
+    }
+    if (box.loaded != 0) {
+        finished = true;
+        out.test_ran = true;
+        const std::size_t length = strnlen(box.output, sizeof(box.output));
+        out.output.assign(box.output, length);
+        if (out.output.empty()) out.output = "(no output)\n";
+        return true;
+    }
+    return true;
+}
+
+bool write_exec_stop(HANDLE handle, std::uintptr_t mailbox) {
+    if (handle == nullptr || mailbox == 0) return false;
+    const std::uint32_t stop = 1;
+    std::size_t written = 0;
+    return sys::write_memory(handle, mailbox + ExecMailbox::kStopOffset, &stop, sizeof(stop),
+                             &written) >= 0 &&
+           written == sizeof(stop);
 }
 
 }  // namespace aether

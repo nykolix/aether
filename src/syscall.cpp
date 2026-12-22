@@ -375,6 +375,21 @@ NtStatus allocate_memory(HANDLE process, std::uintptr_t* base, std::size_t size,
     return status;
 }
 
+NtStatus protect_virtual_memory(HANDLE process, std::uintptr_t* base, std::size_t* size,
+                                 std::uint32_t protection, std::uint32_t* old_protection) {
+    static const std::uint32_t ssn = ssn_of("NtProtectVirtualMemory");
+    if (!ssn || !base || !size) return -1;
+    std::uint32_t old = 0;
+    // NtProtectVirtualMemory(ProcessHandle, BaseAddress, RegionSize, NewProtect,
+    //                         OldProtect)
+    const auto status = call(ssn, reinterpret_cast<std::uintptr_t>(process),
+                             reinterpret_cast<std::uintptr_t>(base),
+                             reinterpret_cast<std::uintptr_t>(size), protection,
+                             reinterpret_cast<std::uintptr_t>(&old));
+    if (old_protection) *old_protection = old;
+    return status;
+}
+
 NtStatus write_memory(HANDLE process, std::uintptr_t base, const void* buffer, std::size_t size,
                       std::size_t* written) {
     static const std::uint32_t ssn = ssn_of("NtWriteVirtualMemory");

@@ -409,26 +409,38 @@ int wmain(int argc, wchar_t** argv) {
             }
             std::string payload_error;
             if (payload.start(process, payload_error) && payload.ready()) {
-                LOG_INFO("injection: the Luau host payload is ready at 0x%llX (pid %u)",
-                         static_cast<unsigned long long>(payload.base()), process.pid());
-                char state[512];
+                const aether::ExecResult& exec = payload.result();
+                std::string printed = exec.output;
+                for (char& c : printed) {
+                    if (c == '\n' || c == '\r') c = ' ';
+                }
+                while (!printed.empty() && printed.back() == ' ') printed.pop_back();
+                LOG_INFO("injection: the executor image loaded at 0x%llX (pid %u, \"%s\", %zu "
+                         "sections, %zu imports, %zu relocations): test printed \"%s\"",
+                         static_cast<unsigned long long>(payload.base()), process.pid(),
+                         exec.image_path.c_str(), exec.sections, exec.imports, exec.relocations,
+                         printed.c_str());
+                char state[768];
                 if (forced) {
                     std::snprintf(state, sizeof(state),
-                                  "check: %s -> forced, payload ran (Luau host ready at 0x%llX), "
-                                  "removed before exit",
-                                  check.verdict().c_str(),
-                                  static_cast<unsigned long long>(payload.base()));
+                                  "check: %s -> forced, executor image loaded (\"%s\" at 0x%llX, "
+                                  "Luau state started, test printed \"%s\"), removed before exit",
+                                  check.verdict().c_str(), exec.image_path.c_str(),
+                                  static_cast<unsigned long long>(payload.base()),
+                                  printed.c_str());
                 } else {
                     std::snprintf(state, sizeof(state),
-                                  "check: nothing found -> payload ran (Luau host ready at 0x%llX), "
-                                  "removed before exit",
-                                  static_cast<unsigned long long>(payload.base()));
+                                  "check: nothing found -> executor image loaded (\"%s\" at 0x%llX, "
+                                  "Luau state started, test printed \"%s\"), removed before exit",
+                                  exec.image_path.c_str(),
+                                  static_cast<unsigned long long>(payload.base()),
+                                  printed.c_str());
                 }
                 process.set_injection_state(state, true);
             } else {
                 LOG_ERR("injection failed: %s", payload_error.c_str());
                 payload.remove();
-                process.set_injection_state(std::string(prefix) + "payload failed: " +
+                process.set_injection_state(std::string(prefix) + "executor failed: " +
                                             payload_error);
             }
         }

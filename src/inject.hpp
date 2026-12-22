@@ -32,10 +32,14 @@ struct InjectCheck {
 // information). Logs what it finds and fills `out`.
 void check_injection(const Process& process, InjectCheck& out);
 
-// The Luau host payload once the gate is clear: mapped with
-// NtAllocateVirtualMemory/NtWriteVirtualMemory, started in a remote thread with
-// NtCreateThreadEx, waited on until it reports ready, and removed before the
-// loader exits.
+// The in-client executor once the gate is clear (or forced): the executor image
+// (aether-exec.dll: the Luau VM plus the small bootstrap entry) is manual-mapped
+// into the client with NtAllocateVirtualMemory, its headers and sections
+// written, relocations fixed, imports resolved against the client's modules and
+// section permissions set with NtProtectVirtualMemory, then started in a remote
+// thread with NtCreateThreadEx at its entry point with the mailbox as the
+// argument. It waits until the mailbox says the Luau state started and the
+// built-in test script ran, and removes the image before the loader exits.
 class InjectedPayload {
 public:
     InjectedPayload() = default;
@@ -43,19 +47,26 @@ public:
     InjectedPayload(const InjectedPayload&) = delete;
     InjectedPayload& operator=(const InjectedPayload&) = delete;
 
-    // Maps the payload, starts it and waits until it reports ready.
+    // Maps the executor image, starts it and waits until the mailbox reports
+    // the test script ran (or failed, with `error` saying why).
     bool start(const Process& process, std::string& error);
-    // Stops the payload, waits for its thread and frees its page.
+    // Stops the executor's thread, waits for it and frees its image and
+    // mailbox pages.
     void remove();
 
     bool ready() const { return ready_; }
     std::uintptr_t base() const { return remote_; }
+    // What the in-client executor did (loaded, test output, error, counts).
+    const ExecResult& result() const { return result_; }
 
 private:
     HANDLE handle_ = nullptr;  // the injection handle: write and thread rights
     HANDLE thread_ = nullptr;
     std::uintptr_t remote_ = 0;
+    std::uintptr_t image_size_ = 0;
+    std::uintptr_t mailbox_ = 0;
     bool ready_ = false;
+    ExecResult result_;
 };
 
 }  // namespace aether

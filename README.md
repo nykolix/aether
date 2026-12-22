@@ -71,23 +71,39 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   (`--scan "48 8B 05 ? ? ? ?"`). It walks readable regions: free, reserved, guard
   and no-access regions are skipped by their size, so a guard page is never read
   and never retried; a match has to sit inside one readable region.
-- `src/inject.cpp` - the pre-injection check and the injection gate. The check
-  flags an anti-tamper guard (a loaded module or kernel driver whose name matches
-  a placeholder guard name, or a thread whose start address is outside every
-  module), guarded or no-access pages in and around each module, and a guard
-  driver in the kernel driver list (`NtQuerySystemInformation(SystemModuleInformation)`);
-  a check that cannot run counts as "detectable" too. With `--inject`, injection
-  only happens when the check finds nothing: otherwise the loader stays external
-  and read-only (no thread, no memory writes) and logs why. On a clear gate the
-  Luau host payload is mapped into the client with `NtAllocateVirtualMemory` /
-  `NtWriteVirtualMemory`, started in a remote thread with `NtCreateThreadEx`
-  (`rcx` = its host block), polled through the read session until it reports
-  ready, and removed before the loader exits (`NtFreeVirtualMemory` after the
-  payload's thread has ended).
-- `src/payload.cpp` - the payload image: one page with a small position-independent
-  entry (stores `kReadyMagic` in the host block, spins on the stop flag, then ends
-  its thread with `NtTerminateThread` whose syscall number the host block carries)
-  and the host block (`ready`, `stop`, `terminate_ssn`, `aether-luau-host` tag).
+- `src/inject.cpp` - the pre-injection check, the injection gate and the
+  in-client executor. The check flags an anti-tamper guard (a loaded module or
+  kernel driver whose name matches a placeholder guard name, or a thread whose
+  start address is outside every module), guarded or no-access pages in and
+  around each module, and a guard driver in the kernel driver list
+  (`NtQuerySystemInformation(SystemModuleInformation)`); a check that cannot run
+  counts as "detectable" too. With `--inject`, injection only happens when the
+  check finds nothing (`--inject-force` injects anyway): Aether maps the
+  executor image (below) into the client with `NtAllocateVirtualMemory`,
+  `NtWriteVirtualMemory` and `NtProtectVirtualMemory`, starts it at its entry
+  point in a remote thread with `NtCreateThreadEx` (`rcx` = the mailbox),
+  polls the mailbox through the read session until the Luau state started and
+  the test script ran, and removes it before the loader exits
+  (`NtFreeVirtualMemory` after the executor's thread has ended). Otherwise the
+  loader stays external and read-only (no thread, no memory writes) and logs why.
+- `src/payload.cpp` - the executor image and its manual mapping: reads
+  `aether-exec.dll` next to `aether.exe` (a self-contained PE: the Luau VM plus
+  the bootstrap entry), allocates `SizeOfImage` with `NtAllocateVirtualMemory`,
+  writes the headers and every section at its virtual address, fixes the base
+  relocations (`IMAGE_REL_BASED_DIR64`), resolves the imports against the
+  client's loaded modules (reading their export tables through the read session,
+  by name or ordinal) and writes the import address table, sets each section's
+  permissions with `NtProtectVirtualMemory` (code execute-read, data read-write),
+  and allocates the mailbox page (`magic`, `loaded`, `failed`, `stop`,
+  `output_length`, `output[512]`, `error[256]`, shared with
+  `src/exec_mailbox.h`). Nothing is added to the client's module list. On
+  failure everything mapped is freed again.
+- `src/exec_payload.cpp` - the in-client executor image (`aether-exec.dll`, built
+  with the static runtime so it imports only `kernel32`): its exported entry
+  `AetherExecMain` (the injected thread starts there, `rcx` = the mailbox)
+  starts a Luau state, registers `print` to write into the mailbox, runs the
+  built-in test script `print("aether")`, writes `loaded` (or `failed` and the
+  error) into the mailbox, then waits on the stop flag.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
   `aether.offsets`): plain text with a `version=<client version>` line beside
   the offsets, which are in the `--offsets` form
@@ -259,11 +275,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
    "guard") - those names, like the signatures, need confirming - when a thread
    starts outside every module, when a module has `PAGE_GUARD` or `PAGE_NOACCESS`
    pages next to its image, or when a check could not run at all (an incomplete
-   check skips injection). With `--inject` and a clear check, the payload that is
-   mapped in is a small hand-written position-independent image (ready/stop
-   handshake, `aether-luau-host` tag), not the Luau VM itself; it still writes
-   memory and creates a thread, which is why the gate exists, and a payload whose
-   thread does not end is left in place rather than freed under it.
+   check skips injection). With `--inject` and a clear check, the executor image
+   that is mapped in is `aether-exec.dll` (manual-mapped, see item 28), not the
+   Luau VM in the loader; it still writes memory and creates a thread, which is
+   why the gate exists, and an image whose thread does not end is left in place
+   rather than freed under it.
 8. **Properties are raw reads at the offset.** `Position`, `Size`, `Color`,
    `Health` and `MaxHealth` are read lazily, one small read per property, at the
    property offset on any instance - a non-Part or non-Humanoid instance gives
@@ -424,6 +440,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     So a clear check only means the check found nothing at that moment, and a
     forced injection is the one most likely to be seen; nothing here hides the
     payload from a guard that is running or looks later.
+28. **The in-client executor only runs the built-in test.** The mapped image is
+    `aether-exec.dll`, manual-mapped by Aether's own loader code (not by the
+    Windows loader): headers, sections, `IMAGE_REL_BASED_DIR64` relocations and
+    imports resolved against the client's loaded modules by reading their export
+    tables (an import from a module the client does not have loaded fails the
+    mapping, and forwarded exports are not followed). The image must sit next to
+    `aether.exe` and be built with the static runtime (it is built that way, so
+    it should import only `kernel32`). The thread still starts at the image's own
+    entry point outside every module, its pages are private memory a region scan
+    can see, and nothing patches the anti-tamper checks. Inside the client the
+    Luau state only runs the built-in `print("aether")` test and writes its
+    output into the mailbox page (512 bytes of output, 256 of error); scripts
+    are not sent yet and it does not write to the game. The mailbox is read back
+    through the read session, and this has not been run against a live client.
 
 ## Build
 
@@ -439,7 +469,9 @@ build\Release\aether-cli.exe --help
 
 There is no Windows toolchain in this chat, so the build is done by GitHub
 Actions: `.github/workflows/windows.yml` runs the two commands above and uploads
-`aether.exe` (the window app) and `aether-cli.exe` (the console version) as the
+`aether.exe` (the window app), `aether-cli.exe` (the console version) and
+`aether-exec.dll` (the in-client executor image, which `aether.exe` looks for
+next to itself) as the
 artifact `aether-windows-x64`. Push the project, open the
 workflow run's page and download the artifact. If the build fails, the run's logs
 say why (a Luau API change is the most likely cause).
@@ -663,7 +695,9 @@ src/
   session.*      stealth read session: burst handles, jittered chunked reads, page checks
   scan.*         wildcard AOB scan over the readable regions of a remote module
   inject.*       pre-injection check (guard, guard pages, guard driver) + gate
-  payload.*      injected payload image: entry code + host block
+  payload.*      executor image manual mapping: PE map, relocs, imports, mailbox
+  exec_payload.* in-client executor image (aether-exec.dll): Luau VM + bootstrap
+  exec_mailbox.h shared mailbox layout (Aether + executor image)
   profile.*      offsets profile file: client version line + offsets, load before scanning, save on --discover --save
   dashboard.*    full-screen console dashboard: counters and output pane
   tree.*         instance tree browser state: rows, selection, details

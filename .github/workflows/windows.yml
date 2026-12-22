@@ -23,3 +23,4 @@ jobs:
           path: |
             build/Release/aether.exe
             build/Release/aether-cli.exe
+            build/Release/aether-exec.dll

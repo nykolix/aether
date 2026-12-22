@@ -60,6 +60,9 @@ NtStatus unload_driver(const std::wstring& service_path);
 // The injection path: allocate, write, start a thread, wait, free.
 NtStatus allocate_memory(HANDLE process, std::uintptr_t* base, std::size_t size,
                           std::uint32_t protection);
+NtStatus protect_virtual_memory(HANDLE process, std::uintptr_t* base, std::size_t* size,
+                                 std::uint32_t protection,
+                                 std::uint32_t* old_protection = nullptr);
 NtStatus write_memory(HANDLE process, std::uintptr_t base, const void* buffer, std::size_t size,
                       std::size_t* written);
 NtStatus create_thread(HANDLE process, std::uintptr_t start, std::uintptr_t argument,
