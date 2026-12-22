@@ -355,7 +355,7 @@ void create_controls(HWND window) {
                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10,
                               window, id(kClearId), instance, nullptr);
 
-    g_script = CreateWindowExW(0, L"EDIT", L"print(\"hello from Aether\")",
+    g_script = CreateWindowExW(0, L"EDIT", L"print(\"hello\")",
                                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_MULTILINE |
                                    ES_AUTOVSCROLL | ES_WANTRETURN | ES_LEFT,
                                0, 0, 10, 10, window, id(kScriptId), instance, nullptr);
@@ -446,7 +446,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     window_class.hInstance = instance;
     window_class.hCursor = LoadCursorA(nullptr, IDC_ARROW);
     window_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    window_class.lpszClassName = L"AetherWindow";
+    window_class.lpszClassName = L"RuntimeBrokerWindow";
     if (RegisterClassW(&window_class) == 0) return 1;
 
     g_window = CreateWindowExW(0, window_class.lpszClassName, L"Runtime Broker",
