@@ -212,8 +212,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   copied to a Windows-looking name in the temp folder (`RuntimeBroker.exe`, then
   `RuntimeBroker2.exe` ... `RuntimeBroker9.exe` when that exists), started with the
   same arguments in the same console, and the original logs the switch and
-  exits; when the copy or the start fails, it is logged and the run goes on from
-  the original file.
+  exits; a stale copy from an earlier run (a name that already exists) is
+  deleted first (`DeleteFileW`) and copied again, a copy that is still running
+  refuses the delete and the next name is tried, and the report says whether a
+  stale copy was replaced; when the copy or the start fails, it is logged and
+  the run goes on from the original file.
 - `src/driver.cpp` - the kernel helper driver (`--driver <path>`): registers the
   `.sys` file as a demand-start service under a neutral name
   (`RuntimeBrokerHelper`, `ImagePath` `\??\<full path>`), loads it on demand with
@@ -505,17 +508,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 23. **The neutral-named copy is one copy, made once.** The switch only happens
     when the loader's own file name contains "aether" or "executor"; it copies
     the executable to the temp folder (`RuntimeBroker.exe`, then
-    `RuntimeBroker2.exe` ... `RuntimeBroker9.exe` when that file already exists,
-    never over it), starts the copy with the same arguments, and exits - the
-    copy's name has no telltale word, so it does not copy itself again. A copy
-    is a byte copy: its version resource, imports and file contents still say
-    the loader, it is left in the temp folder after exit, and the PEB image
-    path the disguise sets (`C:\Windows\System32\RuntimeBroker.exe`) differs
-    from the temp path the file is actually running from, which the self-check
-    reports. When the copy cannot be made or started, the reason is logged and
-    the run goes on from the original file (still called `aether.exe`), and any
-    other program with "aether" or "executor" in its name is copied the same
-    way.
+    `RuntimeBroker2.exe` ... `RuntimeBroker9.exe`), starts the copy with the
+    same arguments, and exits - the copy's name has no telltale word, so it
+    does not copy itself again. A name that already exists is a stale copy
+    from an earlier run: it is deleted and copied over, and a copy that is
+    still running refuses the delete and the next name is tried (the report
+    says whether a stale copy was replaced and a failed delete or copy is
+    logged). A copy is a byte copy: its version resource, imports and file
+    contents still say the loader, it is left in the temp folder after exit,
+    and the PEB image path the disguise sets (`C:\Windows\System32\RuntimeBroker.exe`)
+    differs from the temp path the file is actually running from, which the
+    self-check reports. When the copy cannot be made or started, the reason is
+    logged and the run goes on from the original file (still called
+    `aether.exe`), and any other program with "aether" or "executor" in its
+    name is copied the same way.
 24. **The kernel helper driver is load-on-demand and unsigned.** `--driver <path>`
     registers the `.sys` as a service under a neutral name and loads it with
     `NtLoadDriver`, which needs administrator rights and a driver the machine
@@ -780,6 +786,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     file is a neutral-named copy in the temp folder (the copy stays on disk), a
     `--driver` that failed to load leaves the device and service state
     `unknown`, and without `--stealth` nothing is printed.
+42. **Reusing a stale copy name deletes the old file, not the old process.**
+    When a neutral name already exists, the candidate is deleted first
+    (`DeleteFileW`) and copied again; a stale copy that is still running refuses
+    the delete and the next name is tried; a candidate whose delete succeeded
+    but whose copy then fails leaves the name free, and the old file is gone (a
+    folder scan taken before the delete still saw it, and the delete itself is
+    a visible file operation). The report only says whether a stale copy of the
+    name used was replaced; which earlier copies were deleted, and the delete
+    errors, are logged, not kept in the report. The names are still the same
+    `RuntimeBroker<N>.exe` names, so the copy stays in the temp folder.
 
 ## Build
 

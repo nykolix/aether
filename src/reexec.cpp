@@ -2,6 +2,8 @@
 
 #include <cwchar>
 
+#include "log.hpp"
+
 namespace aether {
 namespace {
 
@@ -99,19 +101,54 @@ bool reexec_neutral(std::string& report) {
     }
     const std::wstring folder(temp, temp_length);
 
-    // Copy the executable to a neutral-looking name in the temp folder (never
-    // over an existing file).
+    // Copy the executable to a neutral-looking name in the temp folder. A
+    // stale copy left by an earlier run (a name that already exists) is
+    // deleted and copied over: a copy that is still running refuses the
+    // delete and is skipped, so the leftover does not push the loader back to
+    // its own name. A failed delete or copy is logged and the next name is
+    // tried.
     std::wstring destination;
+    bool replaced = false;
     for (const wchar_t* name : kNeutralNames) {
         const std::wstring candidate = folder + name;
         if (CopyFileW(source.c_str(), candidate.c_str(), TRUE)) {
             destination = candidate;
             break;
         }
+        const DWORD copy_error = GetLastError();
+        if (copy_error != ERROR_FILE_EXISTS && copy_error != ERROR_ALREADY_EXISTS) {
+            LOG_WARN("reexec: could not copy to \"%s\" (error %lu); trying the next name",
+                     wide_to_utf8(candidate).c_str(),
+                     static_cast<unsigned long>(copy_error));
+            continue;
+        }
+        // A stale copy: delete it and copy again. A copy that is still
+        // running refuses the delete (the file is in use) and the next name
+        // is tried.
+        if (!DeleteFileW(candidate.c_str())) {
+            LOG_WARN("reexec: could not delete the stale copy \"%s\" (error %lu); trying the "
+                     "next name",
+                     wide_to_utf8(candidate).c_str(),
+                     static_cast<unsigned long>(GetLastError()));
+            continue;
+        }
+        LOG_INFO("reexec: deleted the stale copy \"%s\" to reuse its name",
+                 wide_to_utf8(candidate).c_str());
+        if (!CopyFileW(source.c_str(), candidate.c_str(), TRUE)) {
+            LOG_WARN("reexec: could not copy to \"%s\" after deleting the stale copy (error "
+                     "%lu); trying the next name",
+                     wide_to_utf8(candidate).c_str(),
+                     static_cast<unsigned long>(GetLastError()));
+            continue;
+        }
+        destination = candidate;
+        replaced = true;
+        break;
     }
     if (destination.empty()) {
         report = "could not copy \"" + wide_to_utf8(source) +
-                 "\" to a neutral-named file in the temp folder; running from the original";
+                 "\" to a neutral-named file in the temp folder (every name already exists and "
+                 "refused the delete, or the copy failed); running from the original";
         return false;
     }
 
@@ -140,7 +177,9 @@ bool reexec_neutral(std::string& report) {
     CloseHandle(process.hProcess);
 
     report = "running from the neutral-named copy \"" + wide_to_utf8(destination) +
-             "\" (started it from \"" + wide_to_utf8(source) + "\")";
+             "\" (started it from \"" + wide_to_utf8(source) + "\"; " +
+             (replaced ? "replaced a stale copy of that name" : "no stale copy was replaced") +
+             ")";
     return true;
 }
 
