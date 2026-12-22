@@ -24,6 +24,11 @@ struct Offsets {
     std::ptrdiff_t max_health = -1;  // Humanoid.MaxHealth (one float)
     std::ptrdiff_t walkspeed = -1;   // Humanoid.WalkSpeed (one float)
 
+    // Anchored and jump controls: one byte (a boolean), one float and one byte.
+    std::ptrdiff_t anchored = -1;    // Part.Anchored (one byte)
+    std::ptrdiff_t jump_power = -1;  // Humanoid.JumpPower (one float)
+    std::ptrdiff_t jump = -1;        // Humanoid.Jump (one byte)
+
     // Method RVAs from the module base, found by the signature scan (0 when no
     // signature matched): a native call with the instance as its first argument.
     std::uintptr_t destroy = 0;      // the client's Instance:Destroy
@@ -88,6 +93,9 @@ public:
     bool health_of(std::uintptr_t instance, float& out) const;
     bool max_health_of(std::uintptr_t instance, float& out) const;
     bool walkspeed_of(std::uintptr_t instance, float& out) const;
+    bool anchored_of(std::uintptr_t instance, bool& out) const;
+    bool jump_power_of(std::uintptr_t instance, float& out) const;
+    bool jump_of(std::uintptr_t instance, bool& out) const;
 
     std::uintptr_t find_first_child(std::uintptr_t instance, std::string_view name,
                                     int max_depth = 1) const;

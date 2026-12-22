@@ -124,12 +124,22 @@ int l_instance_index(lua_State* L) {
         else lua_pushnil(L);
         return 1;
     }
-    if (name == "Health" || name == "MaxHealth" || name == "WalkSpeed") {
+    if (name == "Health" || name == "MaxHealth" || name == "WalkSpeed" ||
+        name == "JumpPower") {
         float value = 0.0f;
         const bool ok = name == "Health"      ? g_game->health_of(proxy->address, value)
                         : name == "MaxHealth" ? g_game->max_health_of(proxy->address, value)
-                                              : g_game->walkspeed_of(proxy->address, value);
+                        : name == "WalkSpeed" ? g_game->walkspeed_of(proxy->address, value)
+                                              : g_game->jump_power_of(proxy->address, value);
         if (ok) lua_pushnumber(L, static_cast<double>(value));
+        else lua_pushnil(L);
+        return 1;
+    }
+    if (name == "Anchored" || name == "Jump") {
+        bool value = false;
+        const bool ok = name == "Anchored" ? g_game->anchored_of(proxy->address, value)
+                                            : g_game->jump_of(proxy->address, value);
+        if (ok) lua_pushboolean(L, value ? 1 : 0);
         else lua_pushnil(L);
         return 1;
     }
@@ -147,13 +157,15 @@ int l_instance_newindex(lua_State* L) {
     const char* key = lua_tostring(L, 2);
     if (proxy == nullptr || key == nullptr) return 0;
     const std::string_view name(key);
-    if (name == "Position" || name == "Size" || name == "Color" || name == "WalkSpeed") {
+    if (name == "Position" || name == "Size" || name == "Color" || name == "WalkSpeed" ||
+        name == "Anchored" || name == "JumpPower" || name == "Jump") {
         LOG_WARN("%s: the loader is external (read-only); the write APIs need the in-client "
                  "executor",
                  key);
     } else {
         LOG_WARN("%s: not writable here; the write APIs set Part.Position, Part.Size, "
-                 "Part.Color and Humanoid.WalkSpeed in the in-client executor",
+                 "Part.Color, Part.Anchored, Humanoid.WalkSpeed, Humanoid.JumpPower and "
+                 "Humanoid.Jump in the in-client executor",
                  key);
     }
     return 0;

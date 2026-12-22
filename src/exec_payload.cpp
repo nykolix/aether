@@ -323,13 +323,27 @@ int x_index(lua_State* L) {
         else lua_pushnil(L);
         return 1;
     }
-    if (name == "Health" || name == "MaxHealth" || name == "WalkSpeed") {
+    if (name == "Health" || name == "MaxHealth" || name == "WalkSpeed" ||
+        name == "JumpPower") {
         const std::int64_t offset = name == "Health"      ? api().health
                                     : name == "MaxHealth" ? api().max_health
-                                                          : api().walkspeed;
+                                    : name == "WalkSpeed" ? api().walkspeed
+                                                          : api().jump_power;
         float value = 0.0f;
         if (read_float(ref->address, offset, value)) lua_pushnumber(L, static_cast<double>(value));
         else lua_pushnil(L);
+        return 1;
+    }
+    if (name == "Anchored" || name == "Jump") {
+        const std::int64_t offset = name == "Anchored" ? api().anchored : api().jump;
+        std::uint8_t value = 0;
+        if (offset >= 0 &&
+            safe_read(ref->address + static_cast<std::uintptr_t>(offset), &value,
+                      sizeof(value))) {
+            lua_pushboolean(L, value != 0 ? 1 : 0);
+        } else {
+            lua_pushnil(L);
+        }
         return 1;
     }
 
@@ -358,8 +372,9 @@ bool vector_from_lua(lua_State* L, int index, float out[3]) {
     return true;
 }
 
-// Assigning Part.Position, Part.Size, Part.Color or Humanoid.WalkSpeed writes
-// straight into the client's memory from this thread inside the client.
+// Assigning Part.Position, Part.Size, Part.Color, Part.Anchored,
+// Humanoid.WalkSpeed, Humanoid.JumpPower or Humanoid.Jump writes straight
+// into the client's memory from this thread inside the client.
 int x_newindex(lua_State* L) {
     InstanceRef* ref = check_instance(L, 1);
     const char* key = lua_tostring(L, 2);
@@ -405,9 +420,47 @@ int x_newindex(lua_State* L) {
         note_write();
         return 0;
     }
+    if (name == "Anchored" || name == "Jump") {
+        const std::int64_t offset = name == "Anchored" ? api().anchored : api().jump;
+        if (offset < 0) {
+            luaL_error(L, "%s: the property offset is not known", key);
+            return 0;
+        }
+        if (lua_type(L, 3) != LUA_TBOOLEAN) {
+            luaL_error(L, "%s needs a boolean", key);
+            return 0;
+        }
+        const std::uint8_t value = lua_toboolean(L, 3) != 0 ? 1 : 0;
+        if (!safe_write(ref->address + static_cast<std::uintptr_t>(offset), &value,
+                        sizeof(value))) {
+            luaL_error(L, "%s: the write failed", key);
+            return 0;
+        }
+        note_write();
+        return 0;
+    }
+    if (name == "JumpPower") {
+        if (api().jump_power < 0) {
+            luaL_error(L, "JumpPower: the property offset is not known");
+            return 0;
+        }
+        if (lua_type(L, 3) != LUA_TNUMBER) {
+            luaL_error(L, "JumpPower needs a number");
+            return 0;
+        }
+        const float value = static_cast<float>(lua_tonumber(L, 3));
+        if (!safe_write(ref->address + static_cast<std::uintptr_t>(api().jump_power), &value,
+                        sizeof(value))) {
+            luaL_error(L, "JumpPower: the write failed");
+            return 0;
+        }
+        note_write();
+        return 0;
+    }
     luaL_error(L,
                "%s is not writable by the in-client API (Part.Position, Part.Size, "
-               "Part.Color, Humanoid.WalkSpeed)",
+               "Part.Color, Part.Anchored, Humanoid.WalkSpeed, Humanoid.JumpPower, "
+               "Humanoid.Jump)",
                key);
     return 0;
 }

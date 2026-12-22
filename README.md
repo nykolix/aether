@@ -139,10 +139,12 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   (writes into the mailbox), `task.wait`/`wait` (yields), and the in-client
   instance API (instance proxies that read and write the client's own memory
   directly from this thread: `Name`, `ClassName`, `Parent`, `Position`,
-  `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`, `GetChildren`,
+  `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`, `Anchored`, `JumpPower`,
+  `Jump`, `GetChildren`,
   `FindFirstChild`, `WaitForChild`, `GetFullName`, `IsA`, `GetService`, `Destroy`
   and `TakeDamage`, and the write side - assigning `Position`, `Size` (three
-  numbers), `Color` (three numbers) or `WalkSpeed` (one number), and
+  numbers), `Color` (three numbers), `WalkSpeed` or `JumpPower` (one number),
+  `Anchored` or `Jump` (a boolean), and
   `Instance.new`), writes its thread id, a count of the writes it made and a
   count of the client method calls it made (`Destroy`, `TakeDamage`) into the
   mailbox header, then loops on the mailbox's request id: a new id runs its
@@ -160,7 +162,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   the offsets, which are in the `--offsets` form
   (`name=0x...,parent=0x...,children=0x...,class=0x...,datamodel=0x...`, plus any
   known property keys `position`, `size`, `color`, `health`, `maxhealth`,
-  `walkspeed`, and the method RVAs `destroy`, `take_damage`). It is
+  `walkspeed`, `anchored`, `jumppower`, `jump`, and the method RVAs `destroy`,
+  `take_damage`). It is
   loaded before the signature scan, and `--discover --save` writes the client
   version and what the signatures found, so a client version found once needs no
   scan on later runs. A profile whose version line does not match the running
@@ -243,13 +246,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 - `src/roblox.cpp` - reads the DataModel and the instance tree (name, class,
   parent, children, path lookup) and the Part and Humanoid properties
   (`Position`, `Size`, `Color` as three floats each; `Health`, `MaxHealth`,
-  `WalkSpeed` as one float, each read lazily, one small read per property,
+  `WalkSpeed`, `JumpPower` as one float; `Anchored` and `Jump` as one byte,
+  each read lazily, one small read per property,
   through the session).
   Offsets are found by scanning the module with AOB signatures
   (`discover_offsets`, printed by `--discover`): each signature matches an
   instruction that reads a field, and the field offset (or the DataModel global's
   RVA, from a rip-relative displacement) is read out of the match; the
-  per-version table is only the fallback. The client's method addresses
+  per-version table is only the fallback. Property offsets are found the same
+  way (the one-byte patterns for `anchored` and `jump` read a single byte from
+  the displacement). The client's method addresses
   (`destroy` for Instance:Destroy, `take_damage` for Humanoid:TakeDamage) are
   the RVAs whose rip-relative displacement points at a matched `call`
   instruction (placeholder signatures like the others; a zero means no signature
@@ -261,12 +267,14 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   coroutine task scheduler so `task.wait` yields instead of blocking.
 - `src/api.cpp` - `game`, `workspace`, instance proxies (`Name`, `ClassName`,
   `Parent`, `Position`, `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`,
-  `GetChildren`, `GetDescendants`, `FindFirstChild`, `WaitForChild`,
-  `GetFullName`, `IsA`, `IsDescendantOf`, `GetService`, `HttpGet`, `Destroy`,
-  `TakeDamage`), `task.wait/spawn/defer/delay`, `print`, `warn`, `typeof`,
-  `http_request`, `tick`, `time`, `wait`, `spawn`, `delay`. This is the loader's
-  own Lua host: it is external and read-only, so the write APIs there
-  (`Part.Position =`, `Part.Size =`, `Part.Color =`, `Humanoid.WalkSpeed =`,
+  `Anchored`, `JumpPower`, `Jump`, `GetChildren`, `GetDescendants`,
+  `FindFirstChild`, `WaitForChild`, `GetFullName`, `IsA`, `IsDescendantOf`,
+  `GetService`, `HttpGet`, `Destroy`, `TakeDamage`), `task.wait/spawn/defer/delay`,
+  `print`, `warn`, `typeof`, `http_request`, `tick`, `time`, `wait`, `spawn`,
+  `delay`. This is the loader's own Lua host:
+  it is external and read-only, so the write APIs there
+  (`Part.Position =`, `Part.Size =`, `Part.Color =`, `Part.Anchored =`,
+  `Humanoid.WalkSpeed =`, `Humanoid.JumpPower =`, `Humanoid.Jump =`,
   `Instance.new`) and the client method calls (`Destroy`, `TakeDamage`) only
   warn that the loader is external - they are done by the in-client
   executor's thread when the executor is running.
@@ -536,7 +544,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     host when the gate finds something, and neither the mailbox nor any of this
     has been run against a live client.
 29. **The in-client write side only writes at Aether's offsets.** The write APIs
-    (`Part.Position =`, `Part.Size =`, `Part.Color =`, `Humanoid.WalkSpeed =`
+    (`Part.Position =`, `Part.Size =`, `Part.Color =`, `Part.Anchored =`,
+    `Humanoid.WalkSpeed =`, `Humanoid.JumpPower =`, `Humanoid.Jump =`
     and `Instance.new`) run in the in-client executor's thread, which writes
     the client's own memory directly (not through Aether's external handle)
     and counts each write in the mailbox; `Instance.new` builds a placeholder
@@ -597,6 +606,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     count is sampled when the report is being prepared, just before the
     payload is removed and its originals put back; it is a snapshot of that
     moment, not proof the client's checks accept the bypass.
+33. **Anchored and jump are raw one-byte and float writes too.** `Anchored` and
+    `Jump` are read and written as one byte at their offsets (0 for false, 1 for
+    true; the read is a boolean, the write takes a boolean), `JumpPower` as one
+    float (a number). A write to a property whose offset is unknown (the
+    placeholder signature did not match and no profile or `--offsets` key gave
+    it) raises a clear Luau error before anything is written, and a wrong type
+    (`Anchored` set to a number, `JumpPower` set to a string) raises one too.
+    The byte offsets are placeholders like the rest: if the offset does not
+    point at a one-byte field the write corrupts the client instead of being
+    caught, and the write count reported by `in-client writes` includes these
+    byte and float writes together with the other property writes (the
+    dashboard does not show them separately). On the read-only path
+    `Anchored`, `JumpPower` and `Jump` read like the other properties and
+    assigning to them only warns that the loader is external.
 
 ## Build
 
@@ -714,11 +737,13 @@ loader's own host as before.
 
 The in-client Lua API has the write side: `game`, `workspace` and instance
 proxies, assigning `Part.Position`, `Part.Size` or `Part.Color` (a table with
-`X`, `Y`, `Z` numbers) or `Humanoid.WalkSpeed` (a number), and
+`X`, `Y`, `Z` numbers), `Part.Anchored` or `Humanoid.Jump` (a boolean),
+`Humanoid.WalkSpeed` or `Humanoid.JumpPower` (a number), and
 `Instance.new(className, parent)`, so speed hacks and local changes work. The
-writes go through the in-client executor's thread inside the client, not through
+writes (including the `Anchored` and `Jump` bytes and the `JumpPower` float)
+go through the in-client executor's thread inside the client, not through
 Aether's external handle, and the `--stealth` report's `in-client writes` line
-counts the writes and names the client thread that made them (or says `none`
+counts them and names the client thread that made them (or says `none`
 when the loader stayed external). When the read-only path is in use (no
 executor), the same write APIs only warn that the loader is external.
 

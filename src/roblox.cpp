@@ -63,8 +63,14 @@ constexpr SignatureSpec kSignatures[] = {
     // Instance:Destroy: call rel32 to the client's method (placeholders; the
     // displacement sits at the end, so the match's end is the call's end).
     {"destroy", "48 8B C8 E8 ? ? ? ?", 4, 4, true},
-    // Humanoid:TakeDamage: call rel32 to the client's method (placeholders).
+    // Humanoid.TakeDamage: call rel32 to the client's method (placeholders).
     {"take_damage", "F3 0F 10 4C 24 E8 ? ? ? ?", 6, 4, true},
+    // Part.Anchored (one byte): movzx eax, byte ptr [rcx+disp32]; test al, al.
+    {"anchored", "0F B6 81 ? ? ? ? 84 C0", 3, 1, false},
+    // Humanoid.JumpPower: movss xmm0, [rcx+disp32]; comiss xmm0, xmm1.
+    {"jumppower", "F3 0F 10 81 ? ? ? ? 0F 2F C1", 4, 4, false},
+    // Humanoid.Jump (one byte): movzx eax, byte ptr [rcx+disp32]; movzx eax, al.
+    {"jump", "0F B6 81 ? ? ? ? 0F B6 C0", 3, 1, false},
 };
 
 }  // namespace
@@ -113,6 +119,10 @@ bool parse_offsets(std::string_view spec, Offsets& out) {
             out.max_health = static_cast<std::ptrdiff_t>(number);
         else if (key == "walkspeed" || key == "walk_speed")
             out.walkspeed = static_cast<std::ptrdiff_t>(number);
+        else if (key == "anchored") out.anchored = static_cast<std::ptrdiff_t>(number);
+        else if (key == "jumppower" || key == "jump_power")
+            out.jump_power = static_cast<std::ptrdiff_t>(number);
+        else if (key == "jump") out.jump = static_cast<std::ptrdiff_t>(number);
         else if (key == "destroy") out.destroy = number;
         else if (key == "take_damage" || key == "takedamage") out.take_damage = number;
         else return false;
@@ -199,6 +209,12 @@ bool discover_offsets(const Process& process, std::uintptr_t module_base, std::s
             out.offsets.max_health = static_cast<std::ptrdiff_t>(stored);
         } else if (spec.field == "walkspeed") {
             out.offsets.walkspeed = static_cast<std::ptrdiff_t>(stored);
+        } else if (spec.field == "anchored") {
+            out.offsets.anchored = static_cast<std::ptrdiff_t>(stored);
+        } else if (spec.field == "jumppower") {
+            out.offsets.jump_power = static_cast<std::ptrdiff_t>(stored);
+        } else if (spec.field == "jump") {
+            out.offsets.jump = static_cast<std::ptrdiff_t>(stored);
         } else if (spec.field == "destroy") {
             out.offsets.destroy = static_cast<std::uintptr_t>(stored);
         } else if (spec.field == "take_damage") {
@@ -248,7 +264,7 @@ void print_discovery(const Discovery& discovery, std::uintptr_t module_base) {
     }
     std::printf("  offsets  name=%s parent=%s children=%s class=%s datamodel=%s "
                 "position=%s size=%s color=%s health=%s maxhealth=%s walkspeed=%s "
-                "destroy=%s take_damage=%s\n",
+                "anchored=%s jumppower=%s jump=%s destroy=%s take_damage=%s\n",
                 offset_text(discovery.offsets.name).c_str(),
                 offset_text(discovery.offsets.parent).c_str(),
                 offset_text(discovery.offsets.children).c_str(),
@@ -260,6 +276,9 @@ void print_discovery(const Discovery& discovery, std::uintptr_t module_base) {
                 offset_text(discovery.offsets.health).c_str(),
                 offset_text(discovery.offsets.max_health).c_str(),
                 offset_text(discovery.offsets.walkspeed).c_str(),
+                offset_text(discovery.offsets.anchored).c_str(),
+                offset_text(discovery.offsets.jump_power).c_str(),
+                offset_text(discovery.offsets.jump).c_str(),
                 rva_text(discovery.offsets.destroy).c_str(),
                 rva_text(discovery.offsets.take_damage).c_str());
     std::fflush(stdout);
@@ -389,6 +408,29 @@ bool Game::max_health_of(std::uintptr_t instance, float& out) const {
 bool Game::walkspeed_of(std::uintptr_t instance, float& out) const {
     if (!process_ || !instance || offsets_.walkspeed < 0) return false;
     return process_->read(instance + static_cast<std::uintptr_t>(offsets_.walkspeed), out);
+}
+
+bool Game::anchored_of(std::uintptr_t instance, bool& out) const {
+    if (!process_ || !instance || offsets_.anchored < 0) return false;
+    std::uint8_t value = 0;
+    if (!process_->read(instance + static_cast<std::uintptr_t>(offsets_.anchored), value)) {
+        return false;
+    }
+    out = value != 0;
+    return true;
+}
+
+bool Game::jump_power_of(std::uintptr_t instance, float& out) const {
+    if (!process_ || !instance || offsets_.jump_power < 0) return false;
+    return process_->read(instance + static_cast<std::uintptr_t>(offsets_.jump_power), out);
+}
+
+bool Game::jump_of(std::uintptr_t instance, bool& out) const {
+    if (!process_ || !instance || offsets_.jump < 0) return false;
+    std::uint8_t value = 0;
+    if (!process_->read(instance + static_cast<std::uintptr_t>(offsets_.jump), value)) return false;
+    out = value != 0;
+    return true;
 }
 
 std::uintptr_t Game::find_first_child(std::uintptr_t instance, std::string_view name,
