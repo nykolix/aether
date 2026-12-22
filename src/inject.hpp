@@ -59,6 +59,16 @@ public:
     // What the in-client executor did (loaded, test output, error, counts).
     const ExecResult& result() const { return result_; }
 
+    // Sends a script to the in-client executor and waits for its answer with the
+    // same request id: `out.output` (in result()) gets what it printed, and
+    // `error` why it failed. The Luau state inside the client is kept between
+    // scripts, and task.wait works in them.
+    bool run_script(const Process& process, std::string_view script, std::string& error);
+    std::uint64_t scripts_sent() const { return scripts_sent_; }
+    std::uint64_t bytes_sent() const { return bytes_sent_; }
+    std::uint64_t bytes_back() const { return bytes_back_; }
+    std::string_view last_error() const { return last_error_; }
+
 private:
     HANDLE handle_ = nullptr;  // the injection handle: write and thread rights
     HANDLE thread_ = nullptr;
@@ -67,6 +77,11 @@ private:
     std::uintptr_t mailbox_ = 0;
     bool ready_ = false;
     ExecResult result_;
+    std::uint32_t request_id_ = 0;
+    std::uint64_t scripts_sent_ = 0;
+    std::uint64_t bytes_sent_ = 0;
+    std::uint64_t bytes_back_ = 0;
+    std::string last_error_;
 };
 
 }  // namespace aether

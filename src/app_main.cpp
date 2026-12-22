@@ -4,6 +4,7 @@
 #include "common.hpp"
 
 #include "disguise.hpp"
+#include "inject.hpp"
 #include "log.hpp"
 #include "lua_host.hpp"
 #include "process.hpp"
@@ -51,6 +52,7 @@ std::atomic<bool> g_busy{false};
 aether::Process* g_process = nullptr;
 aether::Game* g_game = nullptr;
 aether::LuaHost* g_host = nullptr;
+aether::InjectedPayload* g_payload = nullptr;
 std::string g_version;
 aether::Offsets g_found_offsets{};
 bool g_found_offsets_ready = false;
@@ -225,6 +227,44 @@ void run_worker(std::string source) {
         g_busy = false;
         return;
     }
+
+    // The script box goes to the in-client executor (the script is written into
+    // its mailbox with a request id, its prints or error come back with the same
+    // id). As with --inject, the gate decides whether to inject; when it finds
+    // something detectable, the script runs in the local Lua host instead.
+    aether::InjectCheck check;
+    aether::check_injection(*g_process, check);
+    if (!check.detectable()) {
+        if (g_payload == nullptr) g_payload = new aether::InjectedPayload();
+        std::string inject_error;
+        if (!g_payload->ready()) {
+            set_status("Run script: injecting the executor image...");
+            if (!g_payload->start(*g_process, inject_error)) {
+                LOG_WARN("inject: %s; running the script in the local Lua host",
+                         inject_error.c_str());
+            }
+        }
+        if (g_payload->ready()) {
+            set_status("Run script: running the script inside the client...");
+            std::string run_error;
+            const bool ok = g_payload->run_script(*g_process, source, run_error);
+            const std::string& printed = g_payload->result().output;
+            std::size_t start = 0;
+            while (start < printed.size()) {
+                const std::size_t newline = printed.find('\n', start);
+                const std::size_t end = newline == std::string::npos ? printed.size() : newline;
+                aether::log_raw(printed.substr(start, end - start));
+                start = end + 1;
+            }
+            set_status(ok ? "Script finished inside the client." : "Script error: " + run_error);
+            g_busy = false;
+            return;
+        }
+    } else {
+        LOG_INFO("inject: gate says %s; running the script in the local Lua host",
+                 check.verdict().c_str());
+    }
+
     set_status("Run script: running the script...");
     if (!g_host->execute("script.lua", source, error)) {
         set_status("Script error: " + error);

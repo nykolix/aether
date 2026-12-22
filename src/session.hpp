@@ -68,6 +68,9 @@ public:
         std::uint64_t bursts_backward = 0;  // bursts that read from the end toward the start
         std::uint64_t driver_reads = 0;    // reads served by the kernel helper driver
         std::uint64_t driver_queries = 0;  // region queries served by the driver
+        std::uint64_t scripts_sent = 0;    // scripts sent to the in-client executor
+        std::uint64_t script_bytes_sent = 0;  // script bytes written into its mailbox
+        std::uint64_t script_bytes_back = 0;  // prints and errors read back from it
         std::uint64_t rate_throttles = 0;  // read syscalls held back by the rate cap
         double rate_sleep_ms = 0.0;         // total sleep spent under the rate cap
         std::size_t burst_bytes_min = 0;
@@ -123,6 +126,10 @@ public:
     void set_markers_report(std::string_view report);
     // The self-check's summary; the report shows it.
     void set_self_check(std::string_view report);
+    // The in-client executor's traffic: scripts sent, bytes exchanged and the
+    // last error; the report shows them.
+    void set_injected_traffic(std::uint64_t scripts, std::uint64_t bytes_sent,
+                              std::uint64_t bytes_back, std::string_view last_error);
 
     // Reads memory. Every region the range touches is queried first: a free,
     // reserved, guard or no-access region makes the read fail before any read
@@ -197,6 +204,7 @@ private:
     std::string disguise_;
     std::string markers_report_;
     std::string self_check_;
+    std::string injection_last_error_;
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

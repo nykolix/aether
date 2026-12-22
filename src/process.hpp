@@ -53,6 +53,13 @@ public:
     }
     // The self-check's summary; the --stealth report shows it.
     void set_self_check(std::string_view report) const { session_.set_self_check(report); }
+    // The in-client executor's traffic: scripts sent, bytes exchanged and the
+    // last error; the --stealth report shows them.
+    void set_injected_traffic(std::uint64_t scripts, std::uint64_t bytes_sent,
+                              std::uint64_t bytes_back,
+                              std::string_view last_error) const {
+        session_.set_injected_traffic(scripts, bytes_sent, bytes_back, last_error);
+    }
 
     // For the dashboard: the session's counters and its state lines.
     const StealthSession::Stats& stats() const { return session_.stats(); }

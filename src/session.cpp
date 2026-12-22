@@ -330,6 +330,14 @@ void StealthSession::set_self_check(std::string_view report) {
     self_check_.assign(report.data(), report.size());
 }
 
+void StealthSession::set_injected_traffic(std::uint64_t scripts, std::uint64_t bytes_sent,
+                                          std::uint64_t bytes_back, std::string_view last_error) {
+    stats_.scripts_sent = scripts;
+    stats_.script_bytes_sent = bytes_sent;
+    stats_.script_bytes_back = bytes_back;
+    injection_last_error_.assign(last_error.data(), last_error.size());
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -821,6 +829,12 @@ void StealthSession::print_report() {
                 offsets_source_.empty() ? "none" : offsets_source_.c_str());
     std::printf("  injection            : %s\n",
                 injection_state_.empty() ? "not run" : injection_state_.c_str());
+    std::printf("  injected scripts      : %llu sent, %llu bytes to the client, %llu bytes back, "
+                "last error: %s\n",
+                static_cast<unsigned long long>(s.scripts_sent),
+                static_cast<unsigned long long>(s.script_bytes_sent),
+                static_cast<unsigned long long>(s.script_bytes_back),
+                injection_last_error_.empty() ? "none" : injection_last_error_.c_str());
     std::printf("  disguise             : %s\n",
                 disguise_.empty() ? "none" : disguise_.c_str());
     std::printf("  anti-tamper markers : %s\n",

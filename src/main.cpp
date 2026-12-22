@@ -603,9 +603,32 @@ int wmain(int argc, wchar_t** argv) {
             continue;
         }
         const std::string name = aether::wide_to_utf8(path);
-        std::string run_error;
-        if (!host.execute(name, source, run_error)) {
-            LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
+        if (payload.ready()) {
+            // The script goes to the in-client executor instead of the local host:
+            // written into its mailbox with a request id, its prints (or error)
+            // come back with the same id and are shown here.
+            std::string run_error;
+            const bool ok = payload.run_script(process, source, run_error);
+            process.set_injected_traffic(payload.scripts_sent(), payload.bytes_sent(),
+                                         payload.bytes_back(), payload.last_error());
+            if (!ok) {
+                LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
+            } else if (!payload.result().output.empty()) {
+                const std::string& printed = payload.result().output;
+                std::size_t start = 0;
+                while (start < printed.size()) {
+                    const std::size_t newline = printed.find('\n', start);
+                    const std::size_t end =
+                        newline == std::string::npos ? printed.size() : newline;
+                    aether::log_raw(printed.substr(start, end - start));
+                    start = end + 1;
+                }
+            }
+        } else {
+            std::string run_error;
+            if (!host.execute(name, source, run_error)) {
+                LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
+            }
         }
     }
 

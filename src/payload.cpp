@@ -439,17 +439,18 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
         }
     }
 
-    // The mailbox page: one PAGE_READWRITE page with the magic filled in.
+    // The mailbox page: a zeroed PAGE_READWRITE page with the header's magic
+    // filled in.
     std::uintptr_t box = 0;
     if (sys::allocate_memory(handle, &box, kMailboxPageSize, PAGE_READWRITE) < 0 || box == 0) {
         error = "NtAllocateVirtualMemory failed for the executor mailbox";
         free_remote(handle, base, image_size);
         return false;
     }
-    ExecMailbox mailbox_data{};
-    mailbox_data.magic = ExecMailbox::kMagic;
-    if (sys::write_memory(handle, box, &mailbox_data, sizeof(mailbox_data), &written) < 0 ||
-        written != sizeof(mailbox_data)) {
+    ExecHeader header{};
+    header.magic = ExecHeader::kMagic;
+    if (sys::write_memory(handle, box, &header, sizeof(header), &written) < 0 ||
+        written != sizeof(header)) {
         error = "NtWriteVirtualMemory failed for the executor mailbox";
         std::uintptr_t box_size = kMailboxPageSize;
         free_remote(handle, box, box_size);
@@ -463,24 +464,138 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
 bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResult& out,
                        bool& finished) {
     finished = false;
-    ExecMailbox box{};
-    if (!process.read(mailbox, &box, sizeof(box))) return false;
-    if (box.magic != ExecMailbox::kMagic) return false;
-    if (box.failed != 0) {
+    ExecHeader header{};
+    if (!process.read(mailbox, &header, sizeof(header))) return false;
+    if (header.magic != ExecHeader::kMagic) return false;
+    if (header.failed != 0) {
         finished = true;
         out.test_ran = false;
         out.error.clear();
-        const std::size_t length = text_length(box.error, sizeof(box.error));
-        out.error.assign(box.error, length);
+        char text[256] = {};
+        if (process.read(mailbox + ExecMailbox::kErrorOffset, text, sizeof(text))) {
+            out.error.assign(text, text_length(text, sizeof(text)));
+        }
         if (out.error.empty()) out.error = "the executor failed";
         return true;
     }
-    if (box.loaded != 0) {
+    if (header.loaded != 0) {
         finished = true;
         out.test_ran = true;
-        const std::size_t length = text_length(box.output, sizeof(box.output));
-        out.output.assign(box.output, length);
+        out.output.clear();
+        const std::size_t length = (std::min)(static_cast<std::size_t>(header.output_length),
+                                              sizeof(ExecMailbox::output) - 1);
+        if (length > 0) {
+            char text[sizeof(ExecMailbox::output)] = {};
+            if (process.read(mailbox + ExecMailbox::kOutputOffset, text, length)) {
+                out.output.assign(text, text_length(text, length));
+            }
+        }
+        return true;
+    }
+    return true;
+}
+
+bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
+                      std::uint32_t request_id, ExecResult& out, std::size_t& sent,
+                      std::string& error) {
+    sent = 0;
+    error.clear();
+    out = {};
+    if (handle == nullptr || mailbox == 0) {
+        error = "the executor is not running";
+        return false;
+    }
+    if (request_id == 0) {
+        error = "the request id must not be zero";
+        return false;
+    }
+    if (script.size() > ExecMailbox::kMaxScriptBytes) {
+        error = "the script is longer than the mailbox (" +
+                std::to_string(ExecMailbox::kMaxScriptBytes) + " bytes)";
+        return false;
+    }
+
+    // The script and its length first, then the request id (the executor polls
+    // the id, so it sees a complete script).
+    std::vector<char> text(script.begin(), script.end());
+    std::size_t written = 0;
+    if (!text.empty() &&
+        (sys::write_memory(handle, mailbox + ExecMailbox::kScriptOffset, text.data(), text.size(),
+                           &written) < 0 ||
+         written != text.size())) {
+        error = "NtWriteVirtualMemory failed for the script";
+        return false;
+    }
+    const std::uint32_t script_length = static_cast<std::uint32_t>(script.size());
+    written = 0;
+    if (sys::write_memory(handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, script_length),
+                          &script_length, sizeof(script_length), &written) < 0 ||
+        written != sizeof(script_length)) {
+        error = "NtWriteVirtualMemory failed for the script length";
+        return false;
+    }
+    written = 0;
+    if (sys::write_memory(handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, request_id),
+                          &request_id, sizeof(request_id), &written) < 0 ||
+        written != sizeof(request_id)) {
+        error = "NtWriteVirtualMemory failed for the request id";
+        return false;
+    }
+    sent = text.size();
+    return true;
+}
+
+bool poll_exec_script(const Process& process, std::uintptr_t mailbox, std::uint32_t request_id,
+                      ExecResult& out, bool& finished, std::size_t& received) {
+    finished = false;
+    received = 0;
+    ExecHeader header{};
+    if (!process.read(mailbox, &header, sizeof(header))) return false;
+    if (header.magic != ExecHeader::kMagic) return false;
+    if (header.request_id != request_id) return true;  // not our answer (yet)
+
+    if (header.failed != 0) {
+        finished = true;
+        out.test_ran = false;
+        out.output.clear();
+        out.error.clear();
+        char text[256] = {};
+        if (process.read(mailbox + ExecMailbox::kErrorOffset, text, sizeof(text))) {
+            out.error.assign(text, text_length(text, sizeof(text)));
+            received += text_length(text, sizeof(text));
+        }
+        if (out.error.empty()) out.error = "the executor failed";
+        return true;
+    }
+    if (header.request_state == AETHER_EXEC_STATE_DONE) {
+        finished = true;
+        out.test_ran = true;
+        out.error.clear();
+        out.output.clear();
+        const std::size_t length = (std::min)(static_cast<std::size_t>(header.output_length),
+                                              sizeof(ExecMailbox::output) - 1);
+        if (length > 0) {
+            char text[sizeof(ExecMailbox::output)] = {};
+            if (process.read(mailbox + ExecMailbox::kOutputOffset, text, length)) {
+                const std::size_t got = text_length(text, length);
+                out.output.assign(text, got);
+                received += got;
+            }
+        }
         if (out.output.empty()) out.output = "(no output)\n";
+        return true;
+    }
+    if (header.request_state == AETHER_EXEC_STATE_FAILED) {
+        finished = true;
+        out.test_ran = false;
+        out.output.clear();
+        out.error.clear();
+        char text[256] = {};
+        if (process.read(mailbox + ExecMailbox::kErrorOffset, text, sizeof(text))) {
+            out.error.assign(text, text_length(text, sizeof(text)));
+            received += text_length(text, sizeof(text));
+        }
+        if (out.error.empty()) out.error = "the script failed";
         return true;
     }
     return true;

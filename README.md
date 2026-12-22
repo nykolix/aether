@@ -95,16 +95,22 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   by name or ordinal) and writes the import address table, sets each section's
   permissions with `NtProtectVirtualMemory` (code execute-read, data read-write),
   and allocates the mailbox page (`magic`, `loaded`, `failed`, `stop`,
-  `output_length`, `output[512]`, `error[256]`, shared with
-  `src/exec_mailbox.h`). Nothing is added to the client's module list. On
+  `output_length`, `request_id`, `request_state`, `script_length`, `error[256]`,
+  `output[1024]`, `script[12288]`, shared with `src/exec_mailbox.h`). Sending a
+  script writes it (and its length) into the mailbox, then a new request id;
+  polling reads the small mailbox header back through the read session until the
+  answer carries that id. Nothing is added to the client's module list. On
   failure everything mapped is freed again.
 - `src/exec_payload.cpp` - the in-client executor image (`aether-exec.dll`, built
   with the static runtime so it imports only `kernel32`): the injected thread
   starts at its PE entry point (`_DllMainCRTStartup`), whose first argument is
   the mailbox Aether passed; `DllMain` recognises it by its magic and runs the
-  bootstrap: starts a Luau state, registers `print` to write into the mailbox,
-  runs the built-in test script `print("aether")`, writes `loaded` (or `failed`
-  and the error) into the mailbox, then waits on the stop flag.
+  bootstrap: starts one Luau state (kept between scripts), registers `print`
+  (writes into the mailbox) and `task.wait`/`wait` (yields), then loops on the
+  mailbox's request id: a new id runs its script in a coroutine (so `task.wait`
+  yields and resumes after the wait), writes the prints with the same id in
+  `request_state` done, or the error with it failed; the stop flag ends the
+  loop.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
   `aether.offsets`): plain text with a `version=<client version>` line beside
   the offsets, which are in the `--offsets` form
@@ -441,20 +447,25 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     So a clear check only means the check found nothing at that moment, and a
     forced injection is the one most likely to be seen; nothing here hides the
     payload from a guard that is running or looks later.
-28. **The in-client executor only runs the built-in test.** The mapped image is
-    `aether-exec.dll`, manual-mapped by Aether's own loader code (not by the
-    Windows loader): headers, sections, `IMAGE_REL_BASED_DIR64` relocations and
-    imports resolved against the client's loaded modules by reading their export
-    tables (an import from a module the client does not have loaded fails the
-    mapping, and forwarded exports are not followed). The image must sit next to
-    `aether.exe` and be built with the static runtime (it is built that way, so
-    it should import only `kernel32`). The thread still starts at the image's own
-    entry point outside every module, its pages are private memory a region scan
-    can see, and nothing patches the anti-tamper checks. Inside the client the
-    Luau state only runs the built-in `print("aether")` test and writes its
-    output into the mailbox page (512 bytes of output, 256 of error); scripts
-    are not sent yet and it does not write to the game. The mailbox is read back
-    through the read session, and this has not been run against a live client.
+28. **The in-client executor only runs the script you give it, plain.** The
+    mapped image is `aether-exec.dll`, manual-mapped by Aether's own loader code
+    (not by the Windows loader): headers, sections, `IMAGE_REL_BASED_DIR64`
+    relocations and imports resolved against the client's loaded modules by
+    reading their export tables (an import from a module the client does not
+    have loaded fails the mapping, and forwarded exports are not followed). The
+    image must sit next to `aether.exe` and be built with the static runtime
+    (it is built that way, so it should import only `kernel32`). The thread
+    still starts at the image's own entry point outside every module, its pages
+    are private memory a region scan can see, and nothing patches the
+    anti-tamper checks. A script sent through the mailbox is capped at 12287
+    bytes and its prints at 1024 bytes, it is plain Luau with `print`, `task`
+    and `wait` (no game API, no reads of the game) and it does not write to the
+    game; the Luau state lives inside the client, kept between scripts, and
+    `task.wait` sleeps in the executor's own thread (capped at 60 seconds a
+    wait, and Aether waits at most 120 seconds for an answer). The window
+    app only injects when the gate is clear and falls back to its local Lua
+    host when the gate finds something, and neither the mailbox nor any of this
+    has been run against a live client.
 
 ## Build
 
@@ -547,7 +558,18 @@ mean "detectable", so the loader does not inject at all - it stays external,
 read-only, with no thread and no memory writes - and logs why. Only a clear check
 maps in the Luau host payload, starts it and waits for it to report ready, and
 removes it before the loader exits. The `--stealth` report's `injection` line
-shows the verdict and whether the payload ran or the loader stayed external.
+shows the verdict and whether the payload ran or the loader stayed external;
+the `injected scripts` line shows how many scripts were sent to the in-client
+executor, the bytes written into its mailbox, the bytes read back, and the last
+error (or `none`).
+
+With the executor running, `--script` files are sent to it instead of running in
+the loader's own Lua host: each script is written into the mailbox with a new
+request id, the executor runs it in its Luau state (kept between scripts, with
+`task.wait` working) and its prints or error come back with the same id and are
+shown in the output. `--script` files are limited to 12287 bytes, and a script
+that is longer (or fails) is logged. Without the executor the scripts run in the
+loader's own host as before.
 
 `--inject-force` injects even when the check finds something detectable: it logs
 what was found (a guard module, a thread outside the modules, guard pages, a

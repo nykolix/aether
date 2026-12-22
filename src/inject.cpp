@@ -374,6 +374,53 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     return false;
 }
 
+bool InjectedPayload::run_script(const Process& process, std::string_view script,
+                                 std::string& error) {
+    error.clear();
+    if (!ready_ || handle_ == nullptr || mailbox_ == 0) {
+        error = "the executor is not running";
+        return false;
+    }
+    const std::uint32_t id = ++request_id_;
+    ExecResult out;
+    out.loaded = true;
+    out.image_path = result_.image_path;
+    std::size_t sent = 0;
+    if (!send_exec_script(handle_, mailbox_, script, id, out, sent, error)) return false;
+    ++scripts_sent_;
+    bytes_sent_ += sent;
+
+    // Wait for the answer with the same request id: what the script printed, or
+    // its error. task.wait scripts may take a while.
+    constexpr std::uint32_t kScriptWaitMs = 120000;
+    bool answered = false;
+    for (std::uint32_t waited = 0; waited <= kScriptWaitMs; waited += kPayloadPollMs) {
+        bool finished = false;
+        std::size_t received = 0;
+        if (poll_exec_script(process, mailbox_, id, out, finished, received)) {
+            bytes_back_ += received;
+            if (finished) {
+                answered = true;
+                break;
+            }
+        }
+        if (waited < kScriptWaitMs) Sleep(kPayloadPollMs);
+    }
+    result_ = out;
+    if (!answered) {
+        error = "the executor did not answer the script in time";
+        last_error_ = error;
+        return false;
+    }
+    if (!out.error.empty()) {
+        last_error_ = out.error;
+        error = out.error;
+        return false;
+    }
+    last_error_.clear();
+    return true;
+}
+
 void InjectedPayload::remove() {
     if (handle_ == nullptr) {
         thread_ = nullptr;
