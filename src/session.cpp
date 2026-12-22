@@ -777,7 +777,7 @@ void StealthSession::print_report() {
         const std::string driver_text(driver_.path_text());
         report_print("  read path             : kernel helper driver \"%s\" (%llu reads, %llu region "
                      "queries; the driver opened the client in the kernel, no handle to the client "
-                     "in Aether's pid)\n",
+                     "in the loader's pid)\n",
                      driver_text.empty() ? "unknown" : driver_text.c_str(),
                      static_cast<unsigned long long>(s.driver_reads),
                      static_cast<unsigned long long>(s.driver_queries));

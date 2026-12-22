@@ -350,7 +350,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `Instance.new`) and the client method calls (`Destroy`, `TakeDamage`) only
   warn that the loader is external - they are done by the in-client
   executor's thread when the executor is running.
-- `src/http.cpp` - WinHTTP client (GET/POST, headers, body, timeouts).
+- `src/http.cpp` - WinHTTP client (GET/POST, headers, body, timeouts); it opens
+  the session with a neutral user agent (`RuntimeBroker/1.0`), so a request does
+  not say Aether.
 - `src/stealth.cpp` - seeded RNG (clock, cycle counter and a stack address; no
   Win32 randomness call) for the session's chunk sizes and pauses and for the
   loader's polling loop.
@@ -484,8 +486,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     The wide (UTF-16LE) form is scrubbed too, but only in the lower-case
     spellings of the words: a wide literal that contains one of them
     (`aether-exec.dll`, the legacy `aether.offsets`) is XORed as a whole, while
-    a wide literal with another case (`Aether/0.1`, `AetherWindow`) is not
-    touched, and the decoded copy exists on the heap for the moment it is used.
+    a wide literal with another case is not touched (the user agent and the
+    window class are neutral names now), and the decoded copy exists on the
+    heap for the moment it is used.
 18. **The self-check is only what it reads.** It reports the loader's window title,
     PEB image path and command line, its module count and any module names
     containing a telltale word, its committed RWX pages, and the telltale strings
@@ -847,7 +850,7 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     whole wide literal around each hit (from the wide NUL before it, or the
     section start, to the wide NUL after it) and decodes it at use with
     `unscrub_wide`; a literal that is not NUL-terminated, a misaligned wide
-    string, another case (`Aether/0.1`, `AetherWindow`) or the wide copy in the
+    string, a wide literal with another case or the wide copy in the
     file on disk is not scrubbed, and a wide literal that is used without
     decoding stays scrambled (the uses are the executor image name and the
     legacy profile name). The wide count on the report's `scrubbed strings`
@@ -912,6 +915,8 @@ say why (a Luau API change is the most likely cause).
 ## Use
 
 `aether.exe` is the window app (no terminal): a window titled "Runtime Broker"
+(registered under the neutral window class `RuntimeBrokerWindow`, with a script
+box that starts with `print("hello")`)
 with a status line, four buttons, a script box and an output box.
 
 - **Discover offsets** probes the client and runs the signature scan; what
@@ -1177,7 +1182,7 @@ shows the handle rights, opens/closes, the syscall count, the chunk size range
 and the timing spread, and confirms that no write or page-protection call was
 made. The `read path` line says which path read the client: `kernel helper
 driver "<path>" (N reads, M region queries; the driver opened the client in the
-kernel, no handle to the client in Aether's pid)` when `--driver` loaded, the
+kernel, no handle to the client in the loader's pid)` when `--driver` loaded, the
 user-mode handle with the reason when `--driver` was given but could not be
 loaded, or `user-mode handle (no --driver; ...)`.
 The `mask mix` line shows how many bursts opened with each access mask. It also shows 0 user-mode API calls on the loader path: process discovery,
@@ -1207,7 +1212,7 @@ of the word - or `unknown (...)` when the check could not
 run, plus `file unknown (...)` or `heap unknown (...)` when the executable or
 the heap could not be scanned (the re-check that cannot run says `unknown
 (...)`, never clear). The `client handles` line is what a handle-enumeration scan of the system
-would see: how many handles Aether's own pid holds, then every handle to the
+would see: how many handles the loader's own pid holds, then every handle to the
 client with its granted rights and whether it is open between bursts (`none to
 the client (no handle open between bursts): a handle scan finds nothing` when
 the burst handle is closed), or `unknown (...)` when the enumeration could not

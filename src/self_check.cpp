@@ -637,7 +637,7 @@ std::string handle_check_summary(const HandleCheck& check) {
     }
 
     std::string text;
-    text += std::to_string(check.own_handles) + " handles owned by Aether's pid";
+    text += std::to_string(check.own_handles) + " handles owned by the loader's pid";
     if (check.client_handles.empty()) {
         text += ", none to the client";
         if (check.between_bursts) text += " (no handle open between bursts)";

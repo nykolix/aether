@@ -33,12 +33,12 @@ std::string audit_handles(const HandleCheck& check) {
         return "unknown (the handle enumeration could not run: " + with_detail(check.detail) + ")";
     }
     if (check.client_handles.empty()) {
-        return std::string("clear (no handle to the client in Aether's pid") +
+        return std::string("clear (no handle to the client in the loader's pid") +
                (check.between_bursts ? ", between bursts" : "") +
                ": a handle-enumeration scan finds none)";
     }
     std::string text = "visible (" + std::to_string(check.client_handles.size()) +
-                       " handle(s) to the client in Aether's pid:";
+                       " handle(s) to the client in the loader's pid:";
     for (const HandleCheck::ClientHandle& handle : check.client_handles) {
         char part[96];
         std::snprintf(part, sizeof(part), " 0x%llX access 0x%X%s",
