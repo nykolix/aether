@@ -202,9 +202,14 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   scan on later runs. A profile whose version line does not match the running
   client still loads, with a warning that it was saved for another version.
 - `src/disguise.cpp` - the loader's disguise: sets the console and window titles to
-  a neutral Windows-looking name and points this process's own PEB image path and
-  command line at that name (our own static buffers), so a process or window scan
-  does not see "aether" or "executor" there; it also reports which file is
+  a neutral Windows-looking name and points this process's own PEB image path,
+  command line and its module entry in the PEB loader list (the
+  LDR_DATA_TABLE_ENTRY's BaseDllName and FullDllName: `RuntimeBroker.exe` and
+  `C:\Windows\System32\RuntimeBroker.exe`) at that name (our own static
+  buffers), so a process, window or module walk of the loader does not see
+  "aether" or "executor" there; a module name that cannot be rewritten is
+  logged and the run goes on, and the self-check's telltale module list comes
+  back empty. It also reports which file is
   running (the neutral-named copy when the loader re-executed to one) and
   `--stealth` prints what was applied.
 - `src/reexec.cpp` - running from a neutral-named copy: at startup, when this
@@ -408,8 +413,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
    meaningless numbers. The three-number properties come back as `{X, Y, Z}`
    tables, and the property offsets, like the rest, are placeholders until they
    are filled in from the client.
-9. **The disguise is cosmetic, the copy is a copy.** The titles and this
-   process's own PEB image path and command line are rewritten to a neutral
+9. **The disguise is cosmetic, the copy is a copy.** The titles, this
+   process's own PEB image path, command line and module entry in the PEB
+   loader list (its BaseDllName and FullDllName) are rewritten to a neutral
    name, and the loader runs from a neutral-named copy in the temp folder when
    its own file name said "aether" or "executor" - but the copy is a byte copy
    of the executable, not a re-signed Windows binary: its file name says
@@ -796,6 +802,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     name used was replaced; which earlier copies were deleted, and the delete
     errors, are logged, not kept in the report. The names are still the same
     `RuntimeBroker<N>.exe` names, so the copy stays in the temp folder.
+43. **A module list name is only a string in the loader list.** The disguise
+    points this process's own LDR_DATA_TABLE_ENTRY's BaseDllName and
+    FullDllName at our own static buffers (`RuntimeBroker.exe` and
+    `C:\Windows\System32\RuntimeBroker.exe`), so a module walk of the loader
+    reads those names; the entry's base, size and entry point are unchanged,
+    the real file on disk is still `aether.exe` (or the temp copy), its PE
+    headers, exports and version resource still say the loader, and a module
+    walk that reads names from somewhere else (a fresh handle to the file, a
+    copy of the list taken before the disguise) still sees the old name. The
+    first entry found by base is rewritten (our own process only); when the
+    PEB, the loader list or the entry cannot be read the name is logged and
+    left as it was, and the report's `disguise` line then does not list it.
+    The neutral name's strings sit in the loader's image, where a string scan
+    can still see them.
 
 ## Build
 
@@ -991,15 +1011,19 @@ Children are only read when a row is expanded, and the properties are read when
 the selection changes - one small read each, through the same session.
 
 At startup the loader is disguised: the console and window titles become a
-neutral Windows-looking name, and this process's own PEB image path and command
-line are pointed at the same name, so a process or window scan does not see
-"aether" or "executor" in the title, process name or command line. When it was
+neutral Windows-looking name, this process's own PEB image path and command
+line are pointed at the same name, and its module entry in the PEB loader list
+(BaseDllName and FullDllName) is pointed at `RuntimeBroker.exe`, so a process,
+window or module walk does not see "aether" or "executor" in the title, process
+name, command line or module list (a module name that cannot be rewritten is
+logged and the run goes on). When it was
 started from a file whose name says "aether" or "executor", it first copies
 itself to a neutral-named file in the temp folder (`RuntimeBroker.exe`),
 starts that copy with the same arguments, logs the switch and exits, so the
 process's image name and the file on disk do not say "aether" either; a copy
 that fails is logged and the original goes on. The `--stealth` report's
-`disguise` line lists what was applied and which file is running.
+`disguise` line lists what was applied (including the module list name) and
+which file is running.
 
 `--driver <path>` reads through a small kernel helper driver: Aether registers
 the `.sys` as a demand-start service under a neutral name, loads it with
