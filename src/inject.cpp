@@ -651,7 +651,7 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     out.loaded = true;
     out.image_path = result_.image_path;
     std::size_t sent = 0;
-    if (!send_exec_script(handle_, mailbox_, script, id, api, out, sent, error)) return false;
+    if (!send_exec_script(handle_, mailbox_, script, id, api, false, out, sent, error)) return false;
     ++scripts_sent_;
     bytes_sent_ += sent;
 
