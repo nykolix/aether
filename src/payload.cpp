@@ -627,7 +627,7 @@ bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
     const std::uint32_t running = AETHER_EXEC_STATE_RUNNING;
     const std::uint32_t zero = 0;
     const char nul = '\0';
-    std::size_t written = 0;
+    written = 0;
     if (sys::write_memory(handle, base + ExecMailbox::kLoopStateOffset, &running,
                            sizeof(running), &written) < 0 ||
         written != sizeof(running)) {
