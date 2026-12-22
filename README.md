@@ -1064,7 +1064,8 @@ case a guard is likely to see - and the report's `injection` line says `forced`
 with the verdict.
 
 While the loader runs, a full-screen dashboard is on the console: the title bar
-shows the pid, the client version and where the offsets came from, the next row
+(saying `Runtime Broker`) shows the pid, the client version and where the offsets
+came from, the next row
 the READ-ONLY or INJECTED badge beside the injection verdict, the third row six
 live counters (syscalls, reads, decoys, bursts, opens, failed), a fourth row the
 in-client activity (writes by the executor's thread and its thread id, client
@@ -1115,12 +1116,18 @@ client. The driver source is `driver/aether_driver.c`; build it with the
 Windows Driver Kit.
 
 `--log <path>` appends every log line and script print to that text file as well
-as the console: each line is timestamped (`2026-01-31 12:34:56.789 [aether] ...`)
+as the console: each line is timestamped (`2026-01-31 12:34:56.789 [runtime] ...`)
 and flushed as it is written, so the file can be read back afterwards or while
 the run is still going. Without `--log` nothing is written to disk, and a file
 that cannot be opened is logged and skipped (the run goes on console-only). The
 `--stealth` report is printed straight to the console and is not copied into the
 log file unless `--report` is given.
+
+The log tag of an info line is `[runtime]` (a neutral word, not "aether"), and
+the startup banner line says `RuntimeBroker 0.1 - external, read-only Roblox
+script runner`, so the console and any `--log` file do not show "aether" there;
+warning and error lines keep their `[warning]` and `[error]` tags. `--help` still
+prints the option text as it is.
 
 `--report <path>` appends the `--stealth` report itself (session, injection,
 executor start, integrity checks and re-apply, in-client writes, calls and loops,

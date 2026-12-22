@@ -148,7 +148,7 @@ void Dashboard::draw(const DashboardInfo& info, const std::vector<std::string>& 
     std::string frame;
 
     // Row 1: title bar: pid, client version, offsets source.
-    const std::string title = " Aether  pid " + std::to_string(info.pid) + "  client " +
+    const std::string title = " Runtime Broker  pid " + std::to_string(info.pid) + "  client " +
                               info.version + "  offsets: " +
                               (info.offsets_source.empty() ? "none" : info.offsets_source);
     frame += "\x1B[1;1H\x1B[2K\x1B[7m" + pad(title, width) + "\x1B[0m";

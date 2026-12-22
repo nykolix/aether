@@ -367,7 +367,7 @@ int wmain(int argc, wchar_t** argv) {
                  options.report_path.c_str());
     }
 
-    LOG_INFO("aether 0.1 - external, read-only Roblox script runner");
+    LOG_INFO("RuntimeBroker 0.1 - external, read-only Roblox script runner");
 
     // 1. Wait for the game and attach with the smallest useful access mask.
     aether::Process process;

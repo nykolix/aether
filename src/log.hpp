@@ -146,6 +146,8 @@ inline void report_print(const char* format, ...) {
 
 }  // namespace aether
 
-#define LOG_INFO(fmt, ...)  ::aether::log_line("aether", fmt, ##__VA_ARGS__)
+// The tag of an info line: a neutral word, so the console and any --log file do
+// not say "aether" on every line.
+#define LOG_INFO(fmt, ...)  ::aether::log_line("runtime", fmt, ##__VA_ARGS__)
 #define LOG_WARN(fmt, ...)  ::aether::log_line("warning", fmt, ##__VA_ARGS__)
 #define LOG_ERR(fmt, ...)   ::aether::log_line("error", fmt, ##__VA_ARGS__)
