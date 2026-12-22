@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(aether LANGUAGES CXX)
+# The resource compiler embeds the payload resource in aether.exe (below).
+enable_language(RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,12 +59,46 @@ target_include_directories(aether_core PUBLIC src)
 target_link_libraries(aether_core PUBLIC Luau.VM Luau.Compiler winhttp version psapi advapi32)
 target_compile_options(aether_core PRIVATE /W4 /permissive- /utf-8)
 
+# The embedded payload: 50 MB of data in a resource, so the built aether.exe is
+# about 50 MB on disk (about the size of an average Roblox executor). The
+# resource is generated once at configure time and is not read at runtime.
+set(AETHER_PAYLOAD_BYTES 52428800)
+set(AETHER_PAYLOAD_BIN "${CMAKE_BINARY_DIR}/aether_payload.bin")
+set(AETHER_PAYLOAD_RC "${CMAKE_BINARY_DIR}/aether_payload.rc")
+if(NOT EXISTS "${AETHER_PAYLOAD_BIN}")
+  find_program(AETHER_POWERSHELL NAMES powershell pwsh)
+  if(AETHER_POWERSHELL)
+    execute_process(
+      COMMAND "${AETHER_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass -Command
+        "$p='${AETHER_PAYLOAD_BIN}'; $b=[byte[]]::new(${AETHER_PAYLOAD_BYTES}); $r=[System.Random]::new(50); $r.NextBytes($b); [IO.File]::WriteAllBytes($p,$b)"
+      RESULT_VARIABLE AETHER_PAYLOAD_RESULT)
+  endif()
+  if(EXISTS "${AETHER_PAYLOAD_BIN}")
+    file(SIZE "${AETHER_PAYLOAD_BIN}" AETHER_PAYLOAD_SIZE)
+    if(AETHER_PAYLOAD_SIZE LESS AETHER_PAYLOAD_BYTES)
+      file(REMOVE "${AETHER_PAYLOAD_BIN}")
+    endif()
+  endif()
+  if(NOT EXISTS "${AETHER_PAYLOAD_BIN}")
+    # Fallback when PowerShell is not there: a text filler of the same size.
+    file(WRITE "${AETHER_PAYLOAD_BIN}" "")
+    string(REPEAT "A" 65536 AETHER_PAYLOAD_BLOCK)
+    foreach(AETHER_PAYLOAD_INDEX RANGE 1 800)
+      file(APPEND "${AETHER_PAYLOAD_BIN}" "${AETHER_PAYLOAD_BLOCK}")
+    endforeach()
+  endif()
+endif()
+# A neutral resource name (no "aether" in the resource directory).
+file(WRITE "${AETHER_PAYLOAD_RC}"
+  "RuntimeBrokerPayload RCDATA \"${AETHER_PAYLOAD_BIN}\"\n")
+
 # The single aether.exe: the window app when started with no arguments (no
 # console window, Win32 controls only), the console version with arguments or
 # with --cli (it attaches to the parent's console, or opens one if there is
 # none).
-add_executable(aether WIN32 src/entry.cpp src/main.cpp src/app_main.cpp)
-target_link_libraries(aether PRIVATE aether_core user32 gdi32 shell32)
+add_executable(aether WIN32 src/entry.cpp src/main.cpp src/app_main.cpp
+  "${AETHER_PAYLOAD_RC}")
+target_link_libraries(aether PRIVATE aether_core user32 gdi32 shell32 comdlg32)
 target_compile_options(aether PRIVATE /W4 /permissive- /utf-8)
 
 # The in-client executor image: the Luau VM plus the small bootstrap entry,
