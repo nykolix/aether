@@ -44,10 +44,14 @@ void check_injection(const Process& process, InjectCheck& out);
 // address is inside the client module and not at the payload entry outside
 // every module; when no stub can be placed the thread starts at the entry. It
 // waits until the mailbox says the Luau state started and the built-in test
-// script ran, and removes the stub and the image before the loader exits. After
-// the stub is placed, the anti-tamper's integrity check sites in the client's
-// module are found and patched (below) so the checks do not flag the mapped
-// image's pages, the stub and the patched bytes.
+// script ran, then overwrites the mapped image's DOS and NT headers (its first
+// page) with zeros through a write handle opened for that write and closed right
+// after, so a region scan sees private executable pages without an MZ/PE
+// header (the image's code and data keep working; the headers are not read
+// after startup), and removes the stub and the image before the loader exits.
+// After the stub is placed, the anti-tamper's integrity check sites in the
+// client's module are found and patched (below) so the checks do not flag the
+// mapped image's pages, the stub and the patched bytes.
 class InjectedPayload {
 public:
     InjectedPayload() = default;
@@ -75,6 +79,12 @@ public:
     std::uintptr_t entry_address() const { return entry_; }
     bool start_in_module() const { return in_module_; }
     std::string_view start_module() const { return module_; }
+
+    // The mapped image's DOS and NT headers (its first page) were zeroed after
+    // the executor's thread reported ready; the --stealth report shows it, or
+    // `headers_zero_error` says why the zeroing failed.
+    bool headers_zeroed() const { return headers_zeroed_; }
+    std::string_view headers_zero_error() const { return headers_zero_error_; }
 
     // The anti-tamper's integrity check sites found and patched; the --stealth
     // report shows them.
@@ -175,6 +185,11 @@ private:
     // output_length are reset, through a write handle opened for this write
     // and closed right after. A clear that fails is logged.
     bool clear_mailbox();
+    // Overwrites the mapped image's DOS and NT headers (its first page) with
+    // zeros once the executor's thread reported ready: a write handle is opened
+    // for this write and closed right after. A failed zeroing is logged and
+    // the run goes on.
+    void zero_image_headers();
 
     HANDLE handle_ = nullptr;  // the open write handle (only during a write burst)
     std::uint32_t pid_ = 0;    // the client's pid (to reopen a write handle)
@@ -190,6 +205,8 @@ private:
     std::uintptr_t stub_address_ = 0;           // the stub written into the client's module
     std::vector<std::uint8_t> stub_original_;  // the bytes it replaced
     std::uint32_t stub_protect_ = 0;            // the page's protection before the write
+    bool headers_zeroed_ = false;               // the image's PE headers were zeroed
+    std::string headers_zero_error_;            // why the zeroing failed
     IntegrityPatch integrity_;                 // the integrity check sites patched
     std::uint64_t next_integrity_ms_ = 0;      // when the sites are read back next
     ExecResult result_;
@@ -208,5 +225,12 @@ private:
 // One line for the --stealth report: each loop's started/stopped state and
 // writes separately, and the total loops, or that none was started.
 std::string loops_summary(const std::vector<InjectedPayload::LoopState>& loops);
+
+// One line for the --stealth report: the mapped executor image (its file, base
+// and size) and whether its PE headers (its first page) were zeroed after the
+// executor's thread started, or why the zeroing failed.
+std::string mapped_image_summary(std::string_view path, std::uintptr_t base,
+                                 std::uintptr_t size, bool headers_zeroed,
+                                 std::string_view headers_error);
 
 }  // namespace aether

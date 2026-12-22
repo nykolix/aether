@@ -51,6 +51,11 @@ public:
                              std::uintptr_t entry) const {
         session_.set_executor_start(start, in_module, module, entry);
     }
+    // The mapped executor image and whether its PE headers were zeroed; the
+    // --stealth report shows it.
+    void set_mapped_image(std::string_view report) const {
+        session_.set_mapped_image(report);
+    }
     // The disguise the loader runs under; the --stealth report shows it.
     void set_disguise(std::string_view disguise) const { session_.set_disguise(disguise); }
     // The anti-tamper marker scan's summary; the --stealth report shows it.

@@ -585,6 +585,36 @@ bool InjectedPayload::clear_mailbox() {
     return true;
 }
 
+void InjectedPayload::zero_image_headers() {
+    if (remote_ == 0 || image_size_ == 0) return;
+    // The mapped image's first page holds its DOS and NT headers; the image's
+    // code and data keep working (the headers are not read after startup), and
+    // a region scan then sees private executable pages without an MZ/PE header.
+    // The zeroing goes through a write handle opened for this write and closed
+    // right after.
+    std::string open_error;
+    if (!open_write(open_error)) {
+        headers_zero_error_ = open_error;
+        LOG_WARN("executor: %s; the mapped image's PE headers were not zeroed",
+                 open_error.c_str());
+        return;
+    }
+    constexpr std::size_t kHeaderPage = 0x1000;
+    const std::size_t bytes = (std::min)(kHeaderPage, static_cast<std::size_t>(image_size_));
+    const std::vector<char> zeros(bytes, '\0');
+    std::size_t written = 0;
+    const bool zeroed =
+        sys::write_memory(handle_, remote_, zeros.data(), zeros.size(), &written) >= 0 &&
+        written == zeros.size();
+    close_write();
+    if (!zeroed) {
+        headers_zero_error_ = "NtWriteVirtualMemory failed";
+        LOG_WARN("executor: the mapped image's PE headers could not be zeroed; the run goes on");
+        return;
+    }
+    headers_zeroed_ = true;
+}
+
 bool InjectedPayload::start(const Process& process, std::string& error) {
     remove();
 
@@ -710,6 +740,10 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
             if (finished) {
                 ready_ = result_.test_ran;
                 if (!result_.test_ran) error = result_.error;
+                // The thread reported ready: the image's headers are not read
+                // again, so overwrite its DOS and NT headers (its first page)
+                // with zeros. A failed zeroing is logged and the run goes on.
+                if (result_.test_ran) zero_image_headers();
                 return result_.test_ran;
             }
         }
@@ -1004,6 +1038,8 @@ void InjectedPayload::remove() {
         stub_address_ = 0;
         stub_original_.clear();
         stub_protect_ = 0;
+        headers_zeroed_ = false;
+        headers_zero_error_.clear();
         integrity_ = {};
         next_integrity_ms_ = 0;
         writes_ = 0;
@@ -1068,6 +1104,8 @@ void InjectedPayload::remove() {
     stub_address_ = 0;
     stub_original_.clear();
     stub_protect_ = 0;
+    headers_zeroed_ = false;
+    headers_zero_error_.clear();
     integrity_ = {};
     next_integrity_ms_ = 0;
     writes_ = 0;
@@ -1098,6 +1136,31 @@ std::string loops_summary(const std::vector<InjectedPayload::LoopState>& loops) 
         } else {
             text += ", stopped: no";
         }
+    }
+    return text;
+}
+
+std::string mapped_image_summary(std::string_view path, std::uintptr_t base,
+                                 std::uintptr_t size, bool headers_zeroed,
+                                 std::string_view headers_error) {
+    const std::string name(path);
+    char text[768];
+    if (headers_zeroed) {
+        std::snprintf(text, sizeof(text),
+                      "\"%s\" at 0x%llX (0x%llX bytes, private memory): the PE headers "
+                      "(its first page) were zeroed after the thread started",
+                      name.empty() ? "unknown" : name.c_str(),
+                      static_cast<unsigned long long>(base),
+                      static_cast<unsigned long long>(size));
+    } else {
+        const std::string why(headers_error);
+        std::snprintf(text, sizeof(text),
+                      "\"%s\" at 0x%llX (0x%llX bytes, private memory): the PE headers "
+                      "were not zeroed (%s)",
+                      name.empty() ? "unknown" : name.c_str(),
+                      static_cast<unsigned long long>(base),
+                      static_cast<unsigned long long>(size),
+                      why.empty() ? "the zeroing did not run" : why.c_str());
     }
     return text;
 }

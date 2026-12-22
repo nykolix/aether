@@ -492,6 +492,9 @@ int wmain(int argc, wchar_t** argv) {
                                   printed.c_str());
                 }
                 process.set_injection_state(state, true);
+                process.set_mapped_image(aether::mapped_image_summary(
+                    exec.image_path, payload.base(), exec.image_bytes, payload.headers_zeroed(),
+                    payload.headers_zero_error()));
                 process.set_executor_start(payload.start_address(), payload.start_in_module(),
                                             payload.start_module(), payload.entry_address());
                 process.set_integrity_report(

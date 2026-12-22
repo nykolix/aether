@@ -326,6 +326,10 @@ void StealthSession::set_executor_start(std::uintptr_t start, bool in_module,
     executor_entry_ = entry;
 }
 
+void StealthSession::set_mapped_image(std::string_view report) {
+    mapped_image_.assign(report.data(), report.size());
+}
+
 void StealthSession::set_disguise(std::string_view disguise) {
     disguise_.assign(disguise.data(), disguise.size());
 }
@@ -874,6 +878,9 @@ void StealthSession::print_report() {
                 offsets_source_.empty() ? "none" : offsets_source_.c_str());
     report_print("  injection            : %s\n",
                 injection_state_.empty() ? "not run" : injection_state_.c_str());
+    report_print("  mapped image          : %s\n",
+                mapped_image_.empty() ? "none (no executor image was mapped)"
+                                      : mapped_image_.c_str());
     if (executor_start_ != 0) {
         if (executor_in_module_) {
             report_print("  executor start        : 0x%llX inside the module (%s): a jump stub in "

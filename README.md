@@ -96,7 +96,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   integrity check sites are found and patched (below, `src/integrity.cpp`) so
   the checks do not flag the mapped pages, the stub and the patched bytes. It
   polls the mailbox through the read session until the Luau state started and
-  the test script ran, and removes it before the loader exits
+  the test script ran, then overwrites the mapped image's DOS and NT headers
+  (its first page) with zeros through a write handle opened for that write and
+  closed right after, so a region scan sees private executable pages without an
+  MZ/PE header (a zeroing that fails is logged and the run goes on), and
+  removes it before the loader exits
   (`NtFreeVirtualMemory` after the executor's thread has ended, and the original
   bytes put back at the stub and at every patched check site; the removal opens
   one write handle for these writes and closes it at the end). After a script's
@@ -692,6 +696,19 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     dashboard does not show them separately). On the read-only path
     `Anchored`, `JumpPower` and `Jump` read like the other properties and
     assigning to them only warns that the loader is external.
+38. **Zeroing the header removes the MZ/PE signature, not the image's footprint.**
+    Once the executor's thread reported ready, the mapped image's first page
+    (its DOS and NT headers) is overwritten with zeros through a write handle
+    opened for that write and closed right after, so a region scan of the
+    private memory sees no MZ/PE header; the pages are still private memory
+    (not in the client's module list) and their protections are unchanged, and
+    a scan taken before the thread started still saw the header. A zeroing that
+    fails (a handle or a write error) is logged, the headers stay, and the
+    run goes on; the report's `mapped image` line then says the headers were
+    not zeroed. Zeroing the whole first page assumes the image's first section
+    starts at 0x1000 (the linker's default section alignment), so an image
+    linked with a smaller alignment would lose the start of its first section's
+    bytes; the headers are not read after startup.
 
 ## Build
 
@@ -785,6 +802,9 @@ read-only, with no thread and no memory writes - and logs why. Only a clear chec
 maps in the Luau host payload, starts it and waits for it to report ready, and
 removes it before the loader exits. The `--stealth` report's `injection` line
 shows the verdict and whether the payload ran or the loader stayed external;
+the `mapped image` line shows the executor image's file, base and size and
+whether its PE headers (its first page) were zeroed after the thread started
+(or why the zeroing failed), or `none` when no image was mapped;
 the `executor start` line shows the address the executor's thread started at
 and whether it was inside the client's module (the stub it jumped from and the
 payload entry it reached), or `outside the module` when no stub was placed;
