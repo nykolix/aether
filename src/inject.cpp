@@ -740,6 +740,12 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
             if (finished) {
                 ready_ = result_.test_ran;
                 if (!result_.test_ran) error = result_.error;
+                // The thread names itself as it starts; a name it could not
+                // set is logged here and the run goes on.
+                thread_name_ = result_.thread_name;
+                if (result_.test_ran && thread_name_.empty()) {
+                    LOG_WARN("executor: its thread name was not set; the thread stays unnamed");
+                }
                 // The thread reported ready: the image's headers are not read
                 // again, so overwrite its DOS and NT headers (its first page)
                 // with zeros. A failed zeroing is logged and the run goes on.
@@ -1040,6 +1046,7 @@ void InjectedPayload::remove() {
         stub_protect_ = 0;
         headers_zeroed_ = false;
         headers_zero_error_.clear();
+        thread_name_.clear();
         integrity_ = {};
         next_integrity_ms_ = 0;
         writes_ = 0;
@@ -1106,6 +1113,7 @@ void InjectedPayload::remove() {
     stub_protect_ = 0;
     headers_zeroed_ = false;
     headers_zero_error_.clear();
+    thread_name_.clear();
     integrity_ = {};
     next_integrity_ms_ = 0;
     writes_ = 0;

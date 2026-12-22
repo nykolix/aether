@@ -7,8 +7,9 @@
 // request_state. Background loops have their own request slots
 // (AETHER_EXEC_LOOP_SLOT): each with its own request id, prints, write count,
 // loop state and error, so several loops can run at once. The executor also
-// writes back the writes it made and its own thread id (the thread inside the
-// client).
+// writes back the writes it made, its own thread id, the neutral name it set
+// for its thread (empty when it could not set one) and the client method calls
+// it made (the thread inside the client).
 #pragma once
 
 #include <stdint.h>
@@ -80,9 +81,10 @@ typedef struct _AETHER_EXEC_MAILBOX {
     uint32_t writes;         // 0x20  writes the executor's thread made (properties, Instance.new)
     uint32_t thread_id;      // 0x24  the executor thread's id inside the client
     uint32_t calls;          // 0x28  client method calls the executor's thread made
-    char error[256];         // 0x2C  why the script or the executor failed
-    char output[1024];       // 0x12C what the script printed
-    char script[12288];      // 0x52C the script to run (NUL padded)
+    char thread_name[32];    // 0x2C  the name the executor set for its thread (empty: not set)
+    char error[256];         // 0x4C  why the script or the executor failed
+    char output[1024];       // 0x14C what the script printed
+    char script[12288];      // 0x54C the script to run (NUL padded)
     AETHER_EXEC_API api;     // the write API's offsets and root instances
     AETHER_EXEC_LOOP_SLOT loops[AETHER_EXEC_LOOP_SLOTS];  // the loops' request slots
 } AETHER_EXEC_MAILBOX;

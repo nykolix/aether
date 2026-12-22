@@ -495,6 +495,8 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
     out.writes = header.writes;
     out.thread_id = header.thread_id;
     out.calls = header.calls;
+    out.thread_name.assign(header.thread_name,
+                            text_length(header.thread_name, sizeof(header.thread_name)));
     if (header.failed != 0) {
         finished = true;
         out.test_ran = false;

@@ -319,11 +319,13 @@ void StealthSession::set_injection_state(std::string_view state, bool injected) 
 }
 
 void StealthSession::set_executor_start(std::uintptr_t start, bool in_module,
-                                         std::string_view module, std::uintptr_t entry) {
+                                         std::string_view module, std::uintptr_t entry,
+                                         std::string_view thread_name) {
     executor_start_ = start;
     executor_in_module_ = in_module;
     executor_module_.assign(module.data(), module.size());
     executor_entry_ = entry;
+    executor_thread_name_.assign(thread_name.data(), thread_name.size());
 }
 
 void StealthSession::set_mapped_image(std::string_view report) {
@@ -882,16 +884,21 @@ void StealthSession::print_report() {
                 mapped_image_.empty() ? "none (no executor image was mapped)"
                                       : mapped_image_.c_str());
     if (executor_start_ != 0) {
+        const std::string thread_name =
+            executor_thread_name_.empty()
+                ? std::string("not set (the executor could not name its thread)")
+                : "\"" + executor_thread_name_ + "\"";
         if (executor_in_module_) {
             report_print("  executor start        : 0x%llX inside the module (%s): a jump stub in "
-                        "the client's module jumped to the payload entry at 0x%llX\n",
+                        "the client's module jumped to the payload entry at 0x%llX; thread name "
+                        "%s\n",
                         static_cast<unsigned long long>(executor_start_),
                         executor_module_.empty() ? "name unknown" : executor_module_.c_str(),
-                        static_cast<unsigned long long>(executor_entry_));
+                        static_cast<unsigned long long>(executor_entry_), thread_name.c_str());
         } else {
             report_print("  executor start        : 0x%llX outside the module (started at the "
-                        "payload entry; no stub in the client's module)\n",
-                        static_cast<unsigned long long>(executor_start_));
+                        "payload entry; no stub in the client's module); thread name %s\n",
+                        static_cast<unsigned long long>(executor_start_), thread_name.c_str());
         }
     } else {
         report_print("  executor start        : none (the loader stayed external, or injection "

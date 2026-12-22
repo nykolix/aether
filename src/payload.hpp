@@ -10,7 +10,7 @@
 namespace aether {
 
 // The mailbox header the executor writes into, read back in one small read: the
-// first 44 bytes of AETHER_EXEC_MAILBOX (src/exec_mailbox.h).
+// first 76 bytes of AETHER_EXEC_MAILBOX (src/exec_mailbox.h).
 struct ExecHeader {
     std::uint32_t magic = 0;
     std::uint32_t loaded = 0;
@@ -23,10 +23,11 @@ struct ExecHeader {
     std::uint32_t writes = 0;     // writes the executor's thread made
     std::uint32_t thread_id = 0;  // the executor thread's id inside the client
     std::uint32_t calls = 0;      // client method calls the executor's thread made
+    char thread_name[32] = {};    // the name the executor set for its thread (empty: not set)
 
     static constexpr std::uint32_t kMagic = AETHER_EXEC_MAILBOX_MAGIC;
 };
-static_assert(sizeof(ExecHeader) == 44, "exec mailbox header layout");
+static_assert(sizeof(ExecHeader) == 76, "exec mailbox header layout");
 
 // The write API's offsets and root instances the in-client Lua API uses: the
 // same layout as AETHER_EXEC_API (src/exec_mailbox.h). An unknown offset is
@@ -122,6 +123,7 @@ struct ExecResult {
     std::uint32_t thread_id = 0;  // the executor thread's id inside the client
     std::uint32_t calls = 0;      // client method calls the executor's thread made
     std::uint32_t loop_writes = 0;  // writes one loop made (read_exec_slot)
+    std::string thread_name;      // the name the executor set for its thread (empty: not set)
 };
 
 // Reads the executor image: aether-exec.dll next to aether.exe, a

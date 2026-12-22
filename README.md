@@ -96,7 +96,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   integrity check sites are found and patched (below, `src/integrity.cpp`) so
   the checks do not flag the mapped pages, the stub and the patched bytes. It
   polls the mailbox through the read session until the Luau state started and
-  the test script ran, then overwrites the mapped image's DOS and NT headers
+  the test script ran, reads back the neutral name the executor's thread set
+  for itself (a name it could not set is logged and the run goes on), then
+  overwrites the mapped image's DOS and NT headers
   (its first page) with zeros through a write handle opened for that write and
   closed right after, so a region scan sees private executable pages without an
   MZ/PE header (a zeroing that fails is logged and the run goes on), and
@@ -140,7 +142,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   permissions with `NtProtectVirtualMemory` (code execute-read, data read-write),
   and allocates the mailbox page (`magic`, `loaded`, `failed`, `stop`,
   `output_length`, `request_id`, `request_state`, `script_length`, `writes`,
-  `thread_id`, `error[256]`, `output[1024]`, `script[12288]` and the write
+  `thread_id`, `calls`, `thread_name[32]`, `error[256]`, `output[1024]`,
+  `script[12288]` and the write
   API's block `api` (AETHER_EXEC_API: the DataModel and Workspace addresses
   and the name, parent, children, class and property offsets), shared with
   `src/exec_mailbox.h`). Sending a script writes the write API's offsets and
@@ -165,7 +168,13 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `Anchored` or `Jump` (a boolean), and
   `Instance.new`), writes its thread id, a count of the writes it made and a
   count of the client method calls it made (`Destroy`, `TakeDamage`) into the
-  mailbox header, then loops on the mailbox's request id: a new id runs its
+  mailbox header, and names itself a neutral Windows-looking name
+  (`RuntimeBroker`) with `NtSetInformationThread` (`ThreadNameInformation`, a
+  placeholder class number; the function is found in ntdll's export table by
+  walking the PEB loader list, no `GetProcAddress`) so a thread listing shows a
+  named thread instead of an unnamed one, writing the name it set into the
+  mailbox header (empty when it could not set one). It then loops on the
+  mailbox's request id: a new id runs its
   script in a coroutine (the proxies' metatable is named "Instance", a neutral
   name, not "Aether.Instance")
   (so `task.wait` yields and resumes after the wait), writes the prints with
@@ -709,6 +718,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     starts at 0x1000 (the linker's default section alignment), so an image
     linked with a smaller alignment would lose the start of its first section's
     bytes; the headers are not read after startup.
+39. **A thread name is only a label.** The executor's thread sets its own name
+    once, as it starts, through `NtSetInformationThread` with
+    `ThreadNameInformation` (the class number is a placeholder like the other
+    signatures: a wrong one fails the call, which is logged and ignored, and
+    the thread stays unnamed); the name `RuntimeBroker` is a neutral label a
+    thread listing shows, not a disguise for the thread's existence, its start
+    address inside the client's module or its state, and it is not hidden from a
+    listing that ignores names. The name is set from inside the client, found
+    by walking the PEB loader list and ntdll's export table (no
+    `GetProcAddress`), and the name the thread set is written back into the
+    mailbox for the report; the name's strings (`RuntimeBroker`,
+    `NtSetInformationThread`) sit in the mapped image's private pages, which a
+    string scan can still read. A thread name that could not be set is logged
+    by the loader when it reads the mailbox and the run goes on.
 
 ## Build
 
@@ -807,7 +830,9 @@ whether its PE headers (its first page) were zeroed after the thread started
 (or why the zeroing failed), or `none` when no image was mapped;
 the `executor start` line shows the address the executor's thread started at
 and whether it was inside the client's module (the stub it jumped from and the
-payload entry it reached), or `outside the module` when no stub was placed;
+payload entry it reached), or `outside the module` when no stub was placed,
+and the name the thread set for itself (`thread name "RuntimeBroker"`, or
+`thread name not set (...)` when it could not name itself);
 the `integrity checks` line shows how many anti-tamper integrity check sites
 were found in the client's module and patched for the executor's changes (the
 mapped pages, the client-module stub and the patched bytes), or `no check site

@@ -132,6 +132,94 @@ void note_call() {
     if (g_mailbox != nullptr) ++g_mailbox->calls;
 }
 
+// --- the thread's name --------------------------------------------------------
+
+// The executor thread names itself a neutral Windows-looking name, so a thread
+// listing shows a named thread instead of an unnamed one. ThreadNameInformation
+// is a placeholder class value, like the other signatures: confirm it for the
+// client's Windows version.
+constexpr ULONG kThreadNameInformation = 38;
+constexpr wchar_t kThreadName[] = L"RuntimeBroker";
+
+struct ThreadNameString {  // UNICODE_STRING, x64
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+
+// ntdll's base, from the PEB loader list in memory order ([0] the process's
+// own image, [1] ntdll).
+std::uintptr_t peb_module(int index) {
+    const auto peb = static_cast<std::uintptr_t>(__readgsqword(0x60));
+    if (peb == 0) return 0;
+    const auto ldr = *reinterpret_cast<std::uintptr_t*>(peb + 0x18);
+    if (ldr == 0) return 0;
+    auto entry = *reinterpret_cast<std::uintptr_t*>(ldr + 0x20);  // InMemoryOrderModuleList
+    const auto head = ldr + 0x20;
+    for (int i = 0; i < 64 && entry != 0 && entry != head; ++i) {
+        // LDR_DATA_TABLE_ENTRY.DllBase is 0x20 bytes past InMemoryOrderLinks.
+        const auto base = *reinterpret_cast<std::uintptr_t*>(entry + 0x20);
+        if (i == index) return base;
+        entry = *reinterpret_cast<std::uintptr_t*>(entry);
+    }
+    return 0;
+}
+
+// An export of `module` by name, found by walking its export directory (no
+// GetProcAddress, like the loader's own lookups).
+void* export_by_name(std::uintptr_t module, const char* name) {
+    if (module == 0 || name == nullptr) return nullptr;
+    const auto base = reinterpret_cast<const std::uint8_t*>(module);
+    const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+    const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (directory.VirtualAddress == 0 || directory.Size == 0) return nullptr;
+    const auto exports =
+        reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + directory.VirtualAddress);
+    const auto names = reinterpret_cast<const DWORD*>(base + exports->AddressOfNames);
+    const auto functions = reinterpret_cast<const DWORD*>(base + exports->AddressOfFunctions);
+    const auto ordinals = reinterpret_cast<const WORD*>(base + exports->AddressOfNameOrdinals);
+    for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
+        const auto* candidate = reinterpret_cast<const char*>(base + names[i]);
+        if (std::strcmp(candidate, name) == 0) {
+            return const_cast<std::uint8_t*>(base) + functions[ordinals[i]];
+        }
+    }
+    return nullptr;
+}
+
+// Sets this thread's own name through NtSetInformationThread with
+// ThreadNameInformation. `out` gets the ASCII name for Aether's report, or
+// stays empty when the name could not be set (Aether logs that and the run
+// goes on).
+void set_thread_name(char* out, std::size_t room) {
+    if (out == nullptr || room == 0) return;
+    out[0] = '\0';
+    const std::uintptr_t ntdll = peb_module(1);
+    if (ntdll == 0) return;
+    using NtSetInformationThreadFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG);
+    const auto set_information = reinterpret_cast<NtSetInformationThreadFn>(
+        export_by_name(ntdll, "NtSetInformationThread"));
+    if (set_information == nullptr) return;
+    ThreadNameString text{};
+    text.Buffer = const_cast<wchar_t*>(kThreadName);
+    text.Length = static_cast<USHORT>((sizeof(kThreadName) / sizeof(kThreadName[0]) - 1) *
+                                       sizeof(wchar_t));
+    text.MaximumLength = static_cast<USHORT>(text.Length + sizeof(wchar_t));
+    if (set_information(GetCurrentThread(), kThreadNameInformation, &text,
+                        static_cast<ULONG>(sizeof(text))) < 0) {
+        return;
+    }
+    std::size_t length = 0;
+    while (length + 1 < room && kThreadName[length] != L'\0') {
+        out[length] = static_cast<char>(kThreadName[length]);
+        ++length;
+    }
+    out[length] = '\0';
+}
+
 // --- instance fields ----------------------------------------------------------
 
 // MSVC x64 std::string: union { char buffer[16]; char* pointer; }, then size and
@@ -1096,8 +1184,10 @@ void run_executor(AETHER_EXEC_MAILBOX* box) {
     }
     use_mailbox_target();
     // The client thread that makes the writes is this one: its id goes back to
-    // Aether for the report.
+    // Aether for the report, and it names itself a neutral Windows-looking
+    // name, so a thread listing shows a named thread instead of an unnamed one.
     box->thread_id = GetCurrentThreadId();
+    set_thread_name(box->thread_name, sizeof(box->thread_name));
     box->writes = 0;
     box->loaded = 1;
 

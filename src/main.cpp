@@ -496,7 +496,8 @@ int wmain(int argc, wchar_t** argv) {
                     exec.image_path, payload.base(), exec.image_bytes, payload.headers_zeroed(),
                     payload.headers_zero_error()));
                 process.set_executor_start(payload.start_address(), payload.start_in_module(),
-                                            payload.start_module(), payload.entry_address());
+                                            payload.start_module(), payload.entry_address(),
+                                            payload.thread_name());
                 process.set_integrity_report(
                     aether::integrity_summary(payload.integrity()));
                 process.set_in_client_writes(payload.writes(), payload.client_thread());

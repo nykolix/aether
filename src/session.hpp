@@ -121,9 +121,10 @@ public:
     // The injection gate's outcome; the report shows it.
     void set_injection_state(std::string_view state, bool injected = false);
     // The executor thread's start address, whether it was inside the client's
-    // module and the payload entry it jumped to; the report shows them.
+    // module, the payload entry it jumped to and the neutral name the thread
+    // set for itself; the report shows them.
     void set_executor_start(std::uintptr_t start, bool in_module, std::string_view module,
-                             std::uintptr_t entry);
+                             std::uintptr_t entry, std::string_view thread_name);
     // The mapped executor image (its file, base and size) and whether its PE
     // headers were zeroed after the thread started; the report shows it.
     void set_mapped_image(std::string_view report);
@@ -248,6 +249,7 @@ private:
     bool executor_in_module_ = false;    // that address was inside the client's module
     std::string executor_module_;       // the client module it was inside
     std::uintptr_t executor_entry_ = 0;  // the payload entry the stub jumped to
+    std::string executor_thread_name_;    // the name the executor's thread set
     std::string mapped_image_;           // the mapped image's report line
     std::uint64_t in_client_writes_ = 0;  // writes made by the in-client executor's thread
     std::uint32_t client_thread_ = 0;     // that thread's id inside the client

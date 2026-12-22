@@ -45,11 +45,12 @@ public:
     void set_injection_state(std::string_view state, bool injected = false) const {
         session_.set_injection_state(state, injected);
     }
-    // The executor thread's start address and whether it was inside the
-    // client's module; the --stealth report shows them.
+    // The executor thread's start address, whether it was inside the client's
+    // module and the neutral name it set for itself; the --stealth report shows
+    // them.
     void set_executor_start(std::uintptr_t start, bool in_module, std::string_view module,
-                             std::uintptr_t entry) const {
-        session_.set_executor_start(start, in_module, module, entry);
+                             std::uintptr_t entry, std::string_view thread_name) const {
+        session_.set_executor_start(start, in_module, module, entry, thread_name);
     }
     // The mapped executor image and whether its PE headers were zeroed; the
     // --stealth report shows it.

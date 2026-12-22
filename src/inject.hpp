@@ -49,6 +49,9 @@ void check_injection(const Process& process, InjectCheck& out);
 // after, so a region scan sees private executable pages without an MZ/PE
 // header (the image's code and data keep working; the headers are not read
 // after startup), and removes the stub and the image before the loader exits.
+// The executor's thread names itself a neutral Windows-looking name
+// (NtSetInformationThread, ThreadNameInformation) and the name it set is read
+// back for the report; a name it could not set is logged here and ignored.
 // After the stub is placed, the anti-tamper's integrity check sites in the
 // client's module are found and patched (below) so the checks do not flag the
 // mapped image's pages, the stub and the patched bytes.
@@ -85,6 +88,10 @@ public:
     // `headers_zero_error` says why the zeroing failed.
     bool headers_zeroed() const { return headers_zeroed_; }
     std::string_view headers_zero_error() const { return headers_zero_error_; }
+
+    // The neutral name the executor's thread set for itself (empty when it
+    // could not set one); the --stealth report's executor start line shows it.
+    std::string_view thread_name() const { return thread_name_; }
 
     // The anti-tamper's integrity check sites found and patched; the --stealth
     // report shows them.
@@ -207,6 +214,7 @@ private:
     std::uint32_t stub_protect_ = 0;            // the page's protection before the write
     bool headers_zeroed_ = false;               // the image's PE headers were zeroed
     std::string headers_zero_error_;            // why the zeroing failed
+    std::string thread_name_;                   // the name the executor's thread set
     IntegrityPatch integrity_;                 // the integrity check sites patched
     std::uint64_t next_integrity_ms_ = 0;      // when the sites are read back next
     ExecResult result_;
