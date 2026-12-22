@@ -350,6 +350,11 @@ void StealthSession::set_injected_traffic(std::uint64_t scripts, std::uint64_t b
     injection_last_error_.assign(last_error.data(), last_error.size());
 }
 
+void StealthSession::set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id) {
+    in_client_writes_ = writes;
+    client_thread_ = thread_id;
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -867,6 +872,15 @@ void StealthSession::print_report() {
                 static_cast<unsigned long long>(s.script_bytes_sent),
                 static_cast<unsigned long long>(s.script_bytes_back),
                 injection_last_error_.empty() ? "none" : injection_last_error_.c_str());
+    if (client_thread_ != 0) {
+        std::printf("  in-client writes      : %llu writes by the client thread %u (the executor "
+                    "thread inside the client: Part.Position, Part.Size, Part.Color, "
+                    "Humanoid.WalkSpeed and Instance.new)\n",
+                    static_cast<unsigned long long>(in_client_writes_), client_thread_);
+    } else {
+        std::printf("  in-client writes      : none (the loader stayed external; the write APIs "
+                    "only warn)\n");
+    }
     std::printf("  disguise             : %s\n",
                 disguise_.empty() ? "none" : disguise_.c_str());
     std::printf("  anti-tamper markers : %s\n",

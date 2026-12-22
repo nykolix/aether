@@ -1,9 +1,11 @@
 // Shared between Aether (src/payload.cpp) and the in-client executor image
 // (src/exec_payload.cpp, built as aether-exec.dll): the mailbox in the client's
-// memory. Aether asks for a script by writing script / script_length and then a
-// new request_id; the executor runs it in its Luau state and writes the prints
-// (output, output_length) and errors (error) back with the same request id in
-// request_state.
+// memory. Aether asks for a script by writing script / script_length, the write
+// API's offsets and root instances (AETHER_EXEC_API) and then a new request_id;
+// the executor runs it in its Luau state and writes the prints (output,
+// output_length) and errors (error) back with the same request id in
+// request_state. The executor also writes back the writes it made and its own
+// thread id (the thread inside the client).
 #pragma once
 
 #include <stdint.h>
@@ -20,6 +22,24 @@
 // The largest script the mailbox carries (script is 12288 bytes with its NUL).
 #define AETHER_EXEC_MAX_SCRIPT 12287u
 
+// The write API's offsets and root instances: the instance fields and property
+// offsets (relative to an instance pointer, -1 when unknown) and the DataModel
+// and Workspace addresses. Aether fills this before it writes a request id.
+typedef struct _AETHER_EXEC_API {
+    uint64_t datamodel;   // 0x00  the DataModel instance address (0: none)
+    uint64_t workspace;   // 0x08  the Workspace instance address (0: none)
+    int64_t name;         // 0x10  offsets of the instance fields; -1 = unknown
+    int64_t parent;       // 0x18
+    int64_t children;     // 0x20
+    int64_t class_name;   // 0x28
+    int64_t position;     // 0x30  offsets of the writable properties
+    int64_t size;         // 0x38
+    int64_t color;        // 0x40
+    int64_t health;       // 0x48
+    int64_t max_health;   // 0x50
+    int64_t walkspeed;    // 0x58
+} AETHER_EXEC_API;
+
 typedef struct _AETHER_EXEC_MAILBOX {
     uint32_t magic;          // 0x00  AETHER_EXEC_MAILBOX_MAGIC
     uint32_t loaded;         // 0x04  1 when the Luau state is up
@@ -29,9 +49,10 @@ typedef struct _AETHER_EXEC_MAILBOX {
     uint32_t request_id;     // 0x14  Aether writes a new nonzero id to run a script
     uint32_t request_state;  // 0x18  AETHER_EXEC_STATE_*
     uint32_t script_length;  // 0x1C  bytes of script to run
-    uint32_t reserved;       // 0x20
-    uint32_t reserved2;      // 0x24
+    uint32_t writes;         // 0x20  writes the executor's thread made (properties, Instance.new)
+    uint32_t thread_id;      // 0x24  the executor thread's id inside the client
     char error[256];         // 0x28  why the script or the executor failed
     char output[1024];       // 0x128 what the script printed
     char script[12288];      // 0x528 the script to run (NUL padded)
+    AETHER_EXEC_API api;     // the write API's offsets and root instances
 } AETHER_EXEC_MAILBOX;

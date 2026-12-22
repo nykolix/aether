@@ -137,6 +137,9 @@ public:
     // last error; the report shows them.
     void set_injected_traffic(std::uint64_t scripts, std::uint64_t bytes_sent,
                               std::uint64_t bytes_back, std::string_view last_error);
+    // The writes the in-client executor's thread made (the write APIs) and that
+    // client thread's id; the report shows them.
+    void set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id);
 
     // Reads memory. Every region the range touches is queried first: a free,
     // reserved, guard or no-access region makes the read fail before any read
@@ -217,6 +220,8 @@ private:
     bool executor_in_module_ = false;    // that address was inside the client's module
     std::string executor_module_;       // the client module it was inside
     std::uintptr_t executor_entry_ = 0;  // the payload entry the stub jumped to
+    std::uint64_t in_client_writes_ = 0;  // writes made by the in-client executor's thread
+    std::uint32_t client_thread_ = 0;     // that thread's id inside the client
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

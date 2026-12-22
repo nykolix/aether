@@ -624,10 +624,14 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     // script ran (or failed): read back through the read session.
     for (std::uint32_t waited = 0; waited <= kPayloadWaitMs; waited += kPayloadPollMs) {
         bool finished = false;
-        if (read_exec_mailbox(process, mailbox_, result_, finished) && finished) {
-            ready_ = result_.test_ran;
-            if (!result_.test_ran) error = result_.error;
-            return result_.test_ran;
+        if (read_exec_mailbox(process, mailbox_, result_, finished)) {
+            if (result_.thread_id != 0) client_thread_ = result_.thread_id;
+            writes_ = result_.writes;
+            if (finished) {
+                ready_ = result_.test_ran;
+                if (!result_.test_ran) error = result_.error;
+                return result_.test_ran;
+            }
         }
         Sleep(kPayloadPollMs);
     }
@@ -636,7 +640,7 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
 }
 
 bool InjectedPayload::run_script(const Process& process, std::string_view script,
-                                 std::string& error) {
+                                 const ExecApi& api, std::string& error) {
     error.clear();
     if (!ready_ || handle_ == nullptr || mailbox_ == 0) {
         error = "the executor is not running";
@@ -647,7 +651,7 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     out.loaded = true;
     out.image_path = result_.image_path;
     std::size_t sent = 0;
-    if (!send_exec_script(handle_, mailbox_, script, id, out, sent, error)) return false;
+    if (!send_exec_script(handle_, mailbox_, script, id, api, out, sent, error)) return false;
     ++scripts_sent_;
     bytes_sent_ += sent;
 
@@ -660,6 +664,8 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
         std::size_t received = 0;
         if (poll_exec_script(process, mailbox_, id, out, finished, received)) {
             bytes_back_ += received;
+            if (out.thread_id != 0) client_thread_ = out.thread_id;
+            if (out.writes > writes_) writes_ = out.writes;
             if (finished) {
                 answered = true;
                 break;
@@ -697,6 +703,8 @@ void InjectedPayload::remove() {
         stub_original_.clear();
         stub_protect_ = 0;
         integrity_ = {};
+        writes_ = 0;
+        client_thread_ = 0;
         return;
     }
 
@@ -741,6 +749,8 @@ void InjectedPayload::remove() {
     stub_original_.clear();
     stub_protect_ = 0;
     integrity_ = {};
+    writes_ = 0;
+    client_thread_ = 0;
 
     sys::close(handle_);
     handle_ = nullptr;

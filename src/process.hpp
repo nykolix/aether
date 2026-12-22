@@ -71,6 +71,11 @@ public:
                               std::string_view last_error) const {
         session_.set_injected_traffic(scripts, bytes_sent, bytes_back, last_error);
     }
+    // The writes the in-client executor's thread made (the write APIs) and that
+    // client thread's id; the --stealth report shows them.
+    void set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id) const {
+        session_.set_in_client_writes(writes, thread_id);
+    }
 
     // For the dashboard: the session's counters and its state lines.
     const StealthSession::Stats& stats() const { return session_.stats(); }

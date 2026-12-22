@@ -312,6 +312,24 @@ std::uint32_t section_protection(std::uint32_t characteristics) {
 
 }  // namespace
 
+ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t data_model,
+                      std::uintptr_t workspace) {
+    ExecApi api;
+    api.datamodel = data_model;
+    api.workspace = workspace;
+    api.name = offsets.name;
+    api.parent = offsets.parent;
+    api.children = offsets.children;
+    api.class_name = offsets.class_name;
+    api.position = offsets.position;
+    api.size = offsets.size;
+    api.color = offsets.color;
+    api.health = offsets.health;
+    api.max_health = offsets.max_health;
+    api.walkspeed = offsets.walkspeed;
+    return api;
+}
+
 bool load_exec_image(std::vector<std::uint8_t>& image, std::string& path_out, std::string& error) {
     image.clear();
     path_out.clear();
@@ -467,6 +485,8 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
     ExecHeader header{};
     if (!process.read(mailbox, &header, sizeof(header))) return false;
     if (header.magic != ExecHeader::kMagic) return false;
+    out.writes = header.writes;
+    out.thread_id = header.thread_id;
     if (header.failed != 0) {
         finished = true;
         out.test_ran = false;
@@ -496,8 +516,8 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
 }
 
 bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, ExecResult& out, std::size_t& sent,
-                      std::string& error) {
+                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
+                      std::size_t& sent, std::string& error) {
     sent = 0;
     error.clear();
     out = {};
@@ -515,10 +535,21 @@ bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view sc
         return false;
     }
 
+    // The write API's offsets and root instances first: the executor's Lua API
+    // finds the game and writes the properties through them.
+    std::size_t written = 0;
+    if (sys::write_memory(handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api),
+                           &written) < 0 ||
+        written != sizeof(api)) {
+        error = "NtWriteVirtualMemory failed for the write API's offsets";
+        return false;
+    }
+    sent += written;
+
     // The script and its length first, then the request id (the executor polls
     // the id, so it sees a complete script).
     std::vector<char> text(script.begin(), script.end());
-    std::size_t written = 0;
+    written = 0;
     if (!text.empty() &&
         (sys::write_memory(handle, mailbox + ExecMailbox::kScriptOffset, text.data(), text.size(),
                            &written) < 0 ||
@@ -541,7 +572,7 @@ bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view sc
         error = "NtWriteVirtualMemory failed for the request id";
         return false;
     }
-    sent = text.size();
+    sent += text.size();
     return true;
 }
 
@@ -552,6 +583,8 @@ bool poll_exec_script(const Process& process, std::uintptr_t mailbox, std::uint3
     ExecHeader header{};
     if (!process.read(mailbox, &header, sizeof(header))) return false;
     if (header.magic != ExecHeader::kMagic) return false;
+    out.writes = header.writes;
+    out.thread_id = header.thread_id;
     if (header.request_id != request_id) return true;  // not our answer (yet)
 
     if (header.failed != 0) {

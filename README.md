@@ -114,27 +114,40 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   by name or ordinal) and writes the import address table, sets each section's
   permissions with `NtProtectVirtualMemory` (code execute-read, data read-write),
   and allocates the mailbox page (`magic`, `loaded`, `failed`, `stop`,
-  `output_length`, `request_id`, `request_state`, `script_length`, `error[256]`,
-  `output[1024]`, `script[12288]`, shared with `src/exec_mailbox.h`). Sending a
-  script writes it (and its length) into the mailbox, then a new request id;
-  polling reads the small mailbox header back through the read session until the
-  answer carries that id. Nothing is added to the client's module list. On
-  failure everything mapped is freed again.
+  `output_length`, `request_id`, `request_state`, `script_length`, `writes`,
+  `thread_id`, `error[256]`, `output[1024]`, `script[12288]` and the write
+  API's block `api` (AETHER_EXEC_API: the DataModel and Workspace addresses
+  and the name, parent, children, class and property offsets), shared with
+  `src/exec_mailbox.h`). Sending a script writes the write API's offsets and
+  roots, then the script (and its length), then a new request id; polling
+  reads the small mailbox header back through the read session until the answer
+  carries that id (and gets the writes made and the executor thread's id from
+  it). Nothing is added to the client's module list. On failure everything
+  mapped is freed again.
 - `src/exec_payload.cpp` - the in-client executor image (`aether-exec.dll`, built
   with the static runtime so it imports only `kernel32`): the injected thread
   starts at its PE entry point (`_DllMainCRTStartup`), whose first argument is
   the mailbox Aether passed; `DllMain` recognises it by its magic and runs the
   bootstrap: starts one Luau state (kept between scripts), registers `print`
-  (writes into the mailbox) and `task.wait`/`wait` (yields), then loops on the
-  mailbox's request id: a new id runs its script in a coroutine (so `task.wait`
-  yields and resumes after the wait), writes the prints with the same id in
-  `request_state` done, or the error with it failed; the stop flag ends the
-  loop.
+  (writes into the mailbox), `task.wait`/`wait` (yields), and the in-client
+  instance API (instance proxies that read and write the client's own memory
+  directly from this thread: `Name`, `ClassName`, `Parent`, `Position`,
+  `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`, `GetChildren`,
+  `FindFirstChild`, `WaitForChild`, `GetFullName`, `IsA`, `GetService`, and
+  the write side - assigning `Position`, `Size` (three numbers), `Color`
+  (three numbers) or `WalkSpeed` (one number), and `Instance.new`), writes its
+  thread id and a count of the writes it made into the mailbox header, then
+  loops on the mailbox's request id: a new id runs its script in a coroutine
+  (so `task.wait` yields and resumes after the wait), writes the prints with
+  the same id in `request_state` done, or the error with it failed; the stop
+  flag ends the loop. The `game` and `workspace` globals are set from the
+  write API block Aether sends with each request.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
   `aether.offsets`): plain text with a `version=<client version>` line beside
   the offsets, which are in the `--offsets` form
   (`name=0x...,parent=0x...,children=0x...,class=0x...,datamodel=0x...`, plus any
-  known property keys `position`, `size`, `color`, `health`, `maxhealth`). It is
+  known property keys `position`, `size`, `color`, `health`, `maxhealth`,
+  `walkspeed`). It is
   loaded before the signature scan, and `--discover --save` writes the client
   version and what the signatures found, so a client version found once needs no
   scan on later runs. A profile whose version line does not match the running
@@ -216,8 +229,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   as before.
 - `src/roblox.cpp` - reads the DataModel and the instance tree (name, class,
   parent, children, path lookup) and the Part and Humanoid properties
-  (`Position`, `Size`, `Color` as three floats each; `Health`, `MaxHealth` as one
-  float, each read lazily, one small read per property, through the session).
+  (`Position`, `Size`, `Color` as three floats each; `Health`, `MaxHealth`,
+  `WalkSpeed` as one float, each read lazily, one small read per property,
+  through the session).
   Offsets are found by scanning the module with AOB signatures
   (`discover_offsets`, printed by `--discover`): each signature matches an
   instruction that reads a field, and the field offset (or the DataModel global's
@@ -229,11 +243,15 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 - `src/lua_host.cpp` - Luau state, compiler (`luau_compile` + `luau_load`) and a
   coroutine task scheduler so `task.wait` yields instead of blocking.
 - `src/api.cpp` - `game`, `workspace`, instance proxies (`Name`, `ClassName`,
-  `Parent`, `Position`, `Size`, `Color`, `Health`, `MaxHealth`,
+  `Parent`, `Position`, `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`,
   `GetChildren`, `GetDescendants`, `FindFirstChild`, `WaitForChild`,
   `GetFullName`, `IsA`, `IsDescendantOf`, `GetService`, `HttpGet`),
   `task.wait/spawn/defer/delay`, `print`, `warn`, `typeof`, `http_request`,
-  `tick`, `time`, `wait`, `spawn`, `delay`.
+  `tick`, `time`, `wait`, `spawn`, `delay`. This is the loader's own Lua host:
+  it is external and read-only, so the write APIs there (`Part.Position =`,
+  `Part.Size =`, `Part.Color =`, `Humanoid.WalkSpeed =` and `Instance.new`) only
+  warn that the loader is external - the writes are made by the in-client
+  executor's thread when the executor is running.
 - `src/http.cpp` - WinHTTP client (GET/POST, headers, body, timeouts).
 - `src/stealth.cpp` - seeded RNG (clock, cycle counter and a stack address; no
   Win32 randomness call) for the session's chunk sizes and pauses and for the
@@ -266,7 +284,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
    client, which is exactly where Hyperion (Byfron) watches. That is the trade: a
    read-only external runner is structurally quieter than an injected one (Krnl)
    and does not live in-process (Solara-style), and it is not a full replacement
-   for an internal executor yet.
+   for an internal executor yet. (With the in-client executor running the write
+   APIs do work, but they write at the discovered offsets - see item 29.)
 3. **"Undetectable" is a moving target, not a claim.** What this approach avoids:
    modules in the PEB module list, `CreateRemoteThread`, `VirtualAllocEx`,
    `WriteProcessMemory`, page-permission changes, hooked functions, symbols in the
@@ -491,14 +510,30 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     placeholder like the patterns, so a check that expects another value for
     "clear" or one the bypass itself trips is not covered. A script sent
     through the mailbox is capped at 12287 bytes and its prints at 1024 bytes,
-    it is plain Luau with `print`, `task`
-    and `wait` (no game API, no reads of the game) and it does not write to the
-    game; the Luau state lives inside the client, kept between scripts, and
+    and it runs with `print`, `task`, `wait` and the in-client instance API
+    (below); the Luau state lives inside the client, kept between scripts, and
     `task.wait` sleeps in the executor's own thread (capped at 60 seconds a
     wait, and Aether waits at most 120 seconds for an answer). The window
     app only injects when the gate is clear and falls back to its local Lua
     host when the gate finds something, and neither the mailbox nor any of this
     has been run against a live client.
+29. **The in-client write side only writes at Aether's offsets.** The write APIs
+    (`Part.Position =`, `Part.Size =`, `Part.Color =`, `Humanoid.WalkSpeed =`
+    and `Instance.new`) run in the in-client executor's thread, which writes
+    the client's own memory directly (not through Aether's external handle)
+    and counts each write in the mailbox; `Instance.new` builds a placeholder
+    object in the client's memory from the same field offsets (a `std::string`
+    name, a class name pointer, the parent pointer, and an entry appended to
+    the parent's child list, growing that list with its own buffer when it has
+    no room), not through the engine's constructor, so the engine is not told
+    about it and may not treat it as a real instance. Property writes are raw
+    floats at the property offsets (a non-Part or non-Humanoid instance writes
+    where the offset points all the same); `Position`, `Size` and `Color` take a
+    table with `X`, `Y`, `Z` (or `1`, `2`, `3`) numbers, and no other property
+    is writable (assigning one raises an error). When the loader stayed
+    external (no executor, the read-only path), the same APIs only warn that
+    the loader is external; the offsets sent to the executor are the ones
+    Aether found (`--offsets`, the profile or a signature match).
 
 ## Build
 
@@ -611,6 +646,16 @@ request id, the executor runs it in its Luau state (kept between scripts, with
 shown in the output. `--script` files are limited to 12287 bytes, and a script
 that is longer (or fails) is logged. Without the executor the scripts run in the
 loader's own host as before.
+
+The in-client Lua API has the write side: `game`, `workspace` and instance
+proxies, assigning `Part.Position`, `Part.Size` or `Part.Color` (a table with
+`X`, `Y`, `Z` numbers) or `Humanoid.WalkSpeed` (a number), and
+`Instance.new(className, parent)`, so speed hacks and local changes work. The
+writes go through the in-client executor's thread inside the client, not through
+Aether's external handle, and the `--stealth` report's `in-client writes` line
+counts the writes and names the client thread that made them (or says `none`
+when the loader stayed external). When the read-only path is in use (no
+executor), the same write APIs only warn that the loader is external.
 
 `--inject-force` injects even when the check finds something detectable: it logs
 what was found (a guard module, a thread outside the modules, guard pages, a

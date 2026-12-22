@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "exec_mailbox.h"
 #include "process.hpp"
+#include "roblox.hpp"
 
 #include <cstddef>
 
@@ -19,26 +20,52 @@ struct ExecHeader {
     std::uint32_t request_id = 0;
     std::uint32_t request_state = 0;
     std::uint32_t script_length = 0;
-    std::uint32_t reserved = 0;
-    std::uint32_t reserved2 = 0;
+    std::uint32_t writes = 0;     // writes the executor's thread made
+    std::uint32_t thread_id = 0;  // the executor thread's id inside the client
 
     static constexpr std::uint32_t kMagic = AETHER_EXEC_MAILBOX_MAGIC;
 };
 static_assert(sizeof(ExecHeader) == 40, "exec mailbox header layout");
 
+// The write API's offsets and root instances the in-client Lua API uses: the
+// same layout as AETHER_EXEC_API (src/exec_mailbox.h). An unknown offset is -1.
+struct ExecApi {
+    std::uint64_t datamodel = 0;
+    std::uint64_t workspace = 0;
+    std::int64_t name = -1;
+    std::int64_t parent = -1;
+    std::int64_t children = -1;
+    std::int64_t class_name = -1;
+    std::int64_t position = -1;
+    std::int64_t size = -1;
+    std::int64_t color = -1;
+    std::int64_t health = -1;
+    std::int64_t max_health = -1;
+    std::int64_t walkspeed = -1;
+};
+static_assert(sizeof(ExecApi) == sizeof(AETHER_EXEC_API), "exec write API layout");
+
+// The write API for the in-client executor from the game it read: the offsets
+// and the DataModel and Workspace addresses.
+ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t data_model,
+                      std::uintptr_t workspace);
+
 // The mailbox layout as Aether sees it (the same as AETHER_EXEC_MAILBOX): the
-// header above, then error[256], output[1024] and script[12288].
+// header above, then error[256], output[1024], script[12288] and the write
+// API's offsets (api).
 struct ExecMailbox {
     ExecHeader header;
     char error[256] = {};
     char output[1024] = {};
     char script[12288] = {};
+    ExecApi api;
 
     static constexpr std::uint32_t kMagic = AETHER_EXEC_MAILBOX_MAGIC;
     static constexpr std::size_t kErrorOffset = offsetof(AETHER_EXEC_MAILBOX, error);
     static constexpr std::size_t kOutputOffset = offsetof(AETHER_EXEC_MAILBOX, output);
     static constexpr std::size_t kScriptOffset = offsetof(AETHER_EXEC_MAILBOX, script);
     static constexpr std::size_t kStopOffset = offsetof(AETHER_EXEC_MAILBOX, stop);
+    static constexpr std::size_t kApiOffset = offsetof(AETHER_EXEC_MAILBOX, api);
     static constexpr std::size_t kMaxScriptBytes = AETHER_EXEC_MAX_SCRIPT;
 };
 static_assert(sizeof(ExecMailbox) == sizeof(AETHER_EXEC_MAILBOX), "exec mailbox layout");
@@ -58,6 +85,8 @@ struct ExecResult {
     std::size_t relocations = 0;
     std::size_t imports = 0;
     std::size_t head_bytes = 0;
+    std::uint32_t writes = 0;     // writes the executor's thread made
+    std::uint32_t thread_id = 0;  // the executor thread's id inside the client
 };
 
 // Reads the executor image: aether-exec.dll next to aether.exe, a
@@ -93,12 +122,13 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
                        bool& finished);
 
 // Sends `script` to the in-client executor: clears the previous output, writes
-// the script and its length into the mailbox and then a new `request_id`
-// through `handle`, and returns at once; poll with `poll_exec_script` for the
-// answer with the same id. `sent` counts the bytes written.
+// the write API's offsets and roots (`api`) and the script with its length
+// into the mailbox and then a new `request_id` through `handle`, and returns at
+// once; poll with `poll_exec_script` for the answer with the same id. `sent`
+// counts the bytes written.
 bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, ExecResult& out, std::size_t& sent,
-                      std::string& error);
+                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
+                      std::size_t& sent, std::string& error);
 
 // Reads the mailbox header once: `finished` is true when the answer carries
 // `request_id` (done or failed), and `out` gets what the script printed or its

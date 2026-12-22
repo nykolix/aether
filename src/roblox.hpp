@@ -22,6 +22,7 @@ struct Offsets {
     std::ptrdiff_t color = -1;       // Part.Color (Color3: three floats)
     std::ptrdiff_t health = -1;      // Humanoid.Health (one float)
     std::ptrdiff_t max_health = -1;  // Humanoid.MaxHealth (one float)
+    std::ptrdiff_t walkspeed = -1;   // Humanoid.WalkSpeed (one float)
 
     bool complete() const {
         return name >= 0 && parent >= 0 && children >= 0 && class_name >= 0 &&
@@ -81,6 +82,7 @@ public:
     bool color_of(std::uintptr_t instance, float out[3]) const;
     bool health_of(std::uintptr_t instance, float& out) const;
     bool max_health_of(std::uintptr_t instance, float& out) const;
+    bool walkspeed_of(std::uintptr_t instance, float& out) const;
 
     std::uintptr_t find_first_child(std::uintptr_t instance, std::string_view name,
                                     int max_depth = 1) const;
@@ -90,6 +92,8 @@ public:
     bool is_descendant_of(std::uintptr_t instance, std::uintptr_t ancestor) const;
 
     const Process& process() const { return *process_; }
+    // The offsets this game was attached with.
+    const Offsets& offsets() const { return offsets_; }
 
 private:
     const Process* process_ = nullptr;

@@ -80,11 +80,20 @@ public:
     // report shows them.
     const IntegrityPatch& integrity() const { return integrity_; }
 
+    // The writes the in-client executor's thread made (the write APIs' property
+    // writes and Instance.new) and that thread's id inside the client; the
+    // --stealth report shows them.
+    std::uint32_t writes() const { return writes_; }
+    std::uint32_t client_thread() const { return client_thread_; }
+
     // Sends a script to the in-client executor and waits for its answer with the
     // same request id: `out.output` (in result()) gets what it printed, and
-    // `error` why it failed. The Luau state inside the client is kept between
-    // scripts, and task.wait works in them.
-    bool run_script(const Process& process, std::string_view script, std::string& error);
+    // `error` why it failed. The write API's offsets and roots (`api`) go to
+    // the executor first, so its Lua API can write the properties and create
+    // instances from its own thread inside the client. The Luau state inside
+    // the client is kept between scripts, and task.wait works in them.
+    bool run_script(const Process& process, std::string_view script, const ExecApi& api,
+                    std::string& error);
     std::uint64_t scripts_sent() const { return scripts_sent_; }
     std::uint64_t bytes_sent() const { return bytes_sent_; }
     std::uint64_t bytes_back() const { return bytes_back_; }
@@ -110,6 +119,8 @@ private:
     std::uint64_t scripts_sent_ = 0;
     std::uint64_t bytes_sent_ = 0;
     std::uint64_t bytes_back_ = 0;
+    std::uint32_t writes_ = 0;         // writes the executor's thread made
+    std::uint32_t client_thread_ = 0;  // the executor thread's id inside the client
     std::string last_error_;
 };
 

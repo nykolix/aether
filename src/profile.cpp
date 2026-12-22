@@ -30,6 +30,7 @@ std::string format_offsets(const Offsets& offsets) {
     add("color", offsets.color);
     add("health", offsets.health);
     add("maxhealth", offsets.max_health);
+    add("walkspeed", offsets.walkspeed);
     return text;
 }
 

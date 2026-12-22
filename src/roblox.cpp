@@ -58,6 +58,8 @@ constexpr SignatureSpec kSignatures[] = {
     {"health", "F3 0F 10 81 ? ? ? ? F3 0F 5A", 4, 4, false},
     // Humanoid.MaxHealth: movss xmm0, [rcx+disp32]; ...
     {"maxhealth", "F3 0F 10 81 ? ? ? ? F3 0F 5E", 4, 4, false},
+    // Humanoid.WalkSpeed: movss xmm0, [rcx+disp32]; ...
+    {"walkspeed", "F3 0F 10 81 ? ? ? ? F3 0F 59", 4, 4, false},
 };
 
 }  // namespace
@@ -104,6 +106,8 @@ bool parse_offsets(std::string_view spec, Offsets& out) {
         else if (key == "health") out.health = static_cast<std::ptrdiff_t>(number);
         else if (key == "maxhealth" || key == "max_health")
             out.max_health = static_cast<std::ptrdiff_t>(number);
+        else if (key == "walkspeed" || key == "walk_speed")
+            out.walkspeed = static_cast<std::ptrdiff_t>(number);
         else return false;
 
         if (comma == std::string_view::npos) break;
@@ -186,6 +190,8 @@ bool discover_offsets(const Process& process, std::uintptr_t module_base, std::s
             out.offsets.health = static_cast<std::ptrdiff_t>(stored);
         } else if (spec.field == "maxhealth") {
             out.offsets.max_health = static_cast<std::ptrdiff_t>(stored);
+        } else if (spec.field == "walkspeed") {
+            out.offsets.walkspeed = static_cast<std::ptrdiff_t>(stored);
         } else {
             field.matched = false;
             out.fields.push_back(field);
@@ -230,7 +236,7 @@ void print_discovery(const Discovery& discovery, std::uintptr_t module_base) {
         }
     }
     std::printf("  offsets  name=%s parent=%s children=%s class=%s datamodel=%s "
-                "position=%s size=%s color=%s health=%s maxhealth=%s\n",
+                "position=%s size=%s color=%s health=%s maxhealth=%s walkspeed=%s\n",
                 offset_text(discovery.offsets.name).c_str(),
                 offset_text(discovery.offsets.parent).c_str(),
                 offset_text(discovery.offsets.children).c_str(),
@@ -240,7 +246,8 @@ void print_discovery(const Discovery& discovery, std::uintptr_t module_base) {
                 offset_text(discovery.offsets.size).c_str(),
                 offset_text(discovery.offsets.color).c_str(),
                 offset_text(discovery.offsets.health).c_str(),
-                offset_text(discovery.offsets.max_health).c_str());
+                offset_text(discovery.offsets.max_health).c_str(),
+                offset_text(discovery.offsets.walkspeed).c_str());
     std::fflush(stdout);
 }
 
@@ -362,6 +369,11 @@ bool Game::health_of(std::uintptr_t instance, float& out) const {
 bool Game::max_health_of(std::uintptr_t instance, float& out) const {
     if (!process_ || !instance || offsets_.max_health < 0) return false;
     return process_->read(instance + static_cast<std::uintptr_t>(offsets_.max_health), out);
+}
+
+bool Game::walkspeed_of(std::uintptr_t instance, float& out) const {
+    if (!process_ || !instance || offsets_.walkspeed < 0) return false;
+    return process_->read(instance + static_cast<std::uintptr_t>(offsets_.walkspeed), out);
 }
 
 std::uintptr_t Game::find_first_child(std::uintptr_t instance, std::string_view name,

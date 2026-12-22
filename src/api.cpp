@@ -124,10 +124,11 @@ int l_instance_index(lua_State* L) {
         else lua_pushnil(L);
         return 1;
     }
-    if (name == "Health" || name == "MaxHealth") {
+    if (name == "Health" || name == "MaxHealth" || name == "WalkSpeed") {
         float value = 0.0f;
-        const bool ok = name == "Health" ? g_game->health_of(proxy->address, value)
-                                         : g_game->max_health_of(proxy->address, value);
+        const bool ok = name == "Health"      ? g_game->health_of(proxy->address, value)
+                        : name == "MaxHealth" ? g_game->max_health_of(proxy->address, value)
+                                              : g_game->walkspeed_of(proxy->address, value);
         if (ok) lua_pushnumber(L, static_cast<double>(value));
         else lua_pushnil(L);
         return 1;
@@ -136,6 +137,26 @@ int l_instance_index(lua_State* L) {
     // Methods live in the table kept as this metamethod's upvalue.
     lua_getfield(L, lua_upvalueindex(1), key);
     return 1;
+}
+
+// The write side in the loader's own Lua host: the loader is external
+// (read-only), so the writes only warn - they are made by the in-client
+// executor's thread when the executor is running.
+int l_instance_newindex(lua_State* L) {
+    auto* proxy = static_cast<InstanceProxy*>(lua_touserdata(L, 1));
+    const char* key = lua_tostring(L, 2);
+    if (proxy == nullptr || key == nullptr) return 0;
+    const std::string_view name(key);
+    if (name == "Position" || name == "Size" || name == "Color" || name == "WalkSpeed") {
+        LOG_WARN("%s: the loader is external (read-only); the write APIs need the in-client "
+                 "executor",
+                 key);
+    } else {
+        LOG_WARN("%s: not writable here; the write APIs set Part.Position, Part.Size, "
+                 "Part.Color and Humanoid.WalkSpeed in the in-client executor",
+                 key);
+    }
+    return 0;
 }
 
 int l_instance_tostring(lua_State* L) {
@@ -435,7 +456,8 @@ int l_http_request(lua_State* L) {
 }
 
 int l_instance_new(lua_State* L) {
-    LOG_WARN("Instance.new: Aether is read-only and cannot create instances yet");
+    LOG_WARN("Instance.new: the loader is external (read-only); creating instances needs the "
+             "in-client executor");
     lua_pushnil(L);
     return 1;
 }
@@ -467,6 +489,8 @@ void register_instance_type(lua_State* L) {
 
     lua_pushcclosure(L, l_instance_index, nullptr, 1);  // upvalue: the methods table
     lua_setfield(L, -2, "__index");
+    lua_pushcclosure(L, l_instance_newindex, nullptr, 0);
+    lua_setfield(L, -2, "__newindex");
     lua_pushcclosure(L, l_instance_tostring, nullptr, 0);
     lua_setfield(L, -2, "__tostring");
     lua_pushcclosure(L, l_instance_equal, nullptr, 0);
