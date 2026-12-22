@@ -355,6 +355,13 @@ void StealthSession::set_in_client_writes(std::uint64_t writes, std::uint32_t th
     client_thread_ = thread_id;
 }
 
+void StealthSession::set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes,
+                                         bool stopped) {
+    loops_started_ = loops_started;
+    loop_writes_ = writes;
+    loop_stopped_ = stopped;
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -880,6 +887,15 @@ void StealthSession::print_report() {
     } else {
         std::printf("  in-client writes      : none (the loader stayed external; the write APIs "
                     "only warn)\n");
+    }
+    if (loops_started_ == 0) {
+        std::printf("  in-client loops        : none started (--loop <path> runs one inside the "
+                    "client's executor)\n");
+    } else {
+        std::printf("  in-client loops        : %u started, %llu writes by the loop, stopped: %s\n",
+                    static_cast<unsigned>(loops_started_),
+                    static_cast<unsigned long long>(loop_writes_),
+                    loop_stopped_ ? "yes" : "no");
     }
     std::printf("  disguise             : %s\n",
                 disguise_.empty() ? "none" : disguise_.c_str());

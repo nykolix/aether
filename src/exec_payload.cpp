@@ -35,6 +35,10 @@ namespace {
 AETHER_EXEC_MAILBOX* g_mailbox = nullptr;
 lua_State* g_state = nullptr;
 ULONGLONG g_wake_ms = 0;
+lua_State* g_loop_co = nullptr;
+int g_loop_ref = 0;
+bool g_loop_active = false;
+ULONGLONG g_loop_resumed_at = 0;
 
 constexpr const char* kInstanceMeta = "Aether.Instance";
 constexpr std::size_t kMaxNameBytes = 256;
@@ -795,6 +799,96 @@ void run_script() {
     lua_pop(g_state, 1);
 }
 
+// Ends the background loop: the answer with the same request id is done, or
+// failed with the error (Aether reports it once).
+void finish_loop(int status) {
+    if (!g_loop_active) return;
+    lua_State* co = g_loop_co;
+    if (status == LUA_OK) {
+        g_mailbox->request_state = AETHER_EXEC_STATE_DONE;
+    } else {
+        g_mailbox->request_state = AETHER_EXEC_STATE_FAILED;
+        const char* message = lua_tostring(co, -1);
+        copy_error(message != nullptr ? message : "the loop failed");
+    }
+    if (g_loop_ref != 0) lua_unref(g_state, g_loop_ref);
+    g_loop_ref = 0;
+    g_loop_co = nullptr;
+    g_loop_active = false;
+}
+
+// Resumes the loop's coroutine after its wait (task.wait yields it): the time
+// that passed goes back to the yield.
+void resume_loop(bool first) {
+    if (!g_loop_active || g_loop_co == nullptr) return;
+    const ULONGLONG now = GetTickCount64();
+    int nargs = 0;
+    if (!first) {
+        lua_pushnumber(g_loop_co, static_cast<double>(now - g_loop_resumed_at) / 1000.0);
+        nargs = 1;
+    }
+    g_loop_resumed_at = now;
+    const int status = lua_resume(g_loop_co, nullptr, nargs);
+    if (status == LUA_YIELD) {
+        if (g_wake_ms <= now) g_wake_ms = now + 5;  // yielded without a duration
+        return;
+    }
+    finish_loop(status);
+}
+
+// Starts a loop request: the same script as a normal request, but the coroutine
+// is kept and resumed here whenever its task.wait ends, so the executor thread
+// keeps running while the loop runs.
+void run_loop_request() {
+    g_mailbox->output_length = 0;
+    g_mailbox->output[0] = '\0';
+    g_mailbox->error[0] = '\0';
+    g_mailbox->request_state = AETHER_EXEC_STATE_RUNNING;
+
+    if (g_state == nullptr) {
+        fail_request("the Luau state is not up");
+        return;
+    }
+    std::size_t script_length = g_mailbox->script_length;
+    if (script_length >= sizeof(g_mailbox->script)) {
+        script_length = sizeof(g_mailbox->script) - 1;
+    }
+    if (script_length == 0) {
+        fail_request("the script is empty");
+        return;
+    }
+
+    lua_CompileOptions options{};
+    std::size_t bytecode_size = 0;
+    char* bytecode = luau_compile(g_mailbox->script, script_length, &options, &bytecode_size);
+    if (bytecode == nullptr) {
+        fail_request("out of memory while compiling the script");
+        return;
+    }
+    const int load_status = luau_load(g_state, "=loop", bytecode, bytecode_size, 0);
+    std::free(bytecode);
+    if (load_status != 0) {
+        const char* message = lua_tostring(g_state, -1);
+        fail_request(message != nullptr ? message : "the script could not be loaded");
+        lua_pop(g_state, 1);
+        return;
+    }
+
+    refresh_roots();
+
+    lua_State* co = lua_newthread(g_state);
+    lua_pushvalue(g_state, -2);
+    lua_xmove(g_state, co, 1);
+    lua_remove(g_state, -2);  // leaves [co] on the state's stack
+    g_loop_ref = lua_ref(g_state, -1);
+    lua_pop(g_state, 1);
+    g_loop_co = co;
+    g_loop_resumed_at = GetTickCount64();
+    g_wake_ms = g_loop_resumed_at;
+    g_loop_active = true;
+    resume_loop(true);
+}
+
 void run_executor(AETHER_EXEC_MAILBOX* box) {
     g_mailbox = box;
     setup_state();
@@ -809,13 +903,27 @@ void run_executor(AETHER_EXEC_MAILBOX* box) {
     box->writes = 0;
     box->loaded = 1;
 
-    // One Luau state for the whole run: each request id runs its script in it.
+    // One Luau state for the whole run: each request id runs its script in it;
+    // a request with the loop flag runs as a background loop and is resumed
+    // here whenever its task.wait ends until it returns, fails or Aether stops.
     std::uint32_t last_request = box->request_id;
     while (box->stop == 0) {
+        if (g_loop_active) {
+            if (GetTickCount64() >= g_wake_ms) resume_loop(false);
+            if (g_loop_active) {
+                Sleep(2);
+                continue;
+            }
+        }
         const std::uint32_t id = box->request_id;
         if (id != 0 && id != last_request) {
             last_request = id;
-            run_script();
+            if (box->loop != 0) {
+                box->loop = 0;
+                run_loop_request();
+            } else {
+                run_script();
+            }
         } else {
             Sleep(5);
         }

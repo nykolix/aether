@@ -139,9 +139,13 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   thread id and a count of the writes it made into the mailbox header, then
   loops on the mailbox's request id: a new id runs its script in a coroutine
   (so `task.wait` yields and resumes after the wait), writes the prints with
-  the same id in `request_state` done, or the error with it failed; the stop
-  flag ends the loop. The `game` and `workspace` globals are set from the
-  write API block Aether sends with each request.
+  the same id in `request_state` done, or the error with it failed; a request
+  with the loop flag (the `loop` field Aether writes before the request id) runs
+  as a background loop instead: its coroutine is kept and resumed whenever its
+  `task.wait` ends, while the same thread keeps polling the mailbox, until it
+  returns (done), fails (failed, the error written once) or the stop flag
+  ends it; the stop flag also ends the executor. The `game` and `workspace`
+  globals are set from the write API block Aether sends with each request.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
   `aether.offsets`): plain text with a `version=<client version>` line beside
   the offsets, which are in the `--offsets` form
@@ -534,6 +538,21 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     external (no executor, the read-only path), the same APIs only warn that
     the loader is external; the offsets sent to the executor are the ones
     Aether found (`--offsets`, the profile or a signature match).
+30. **A loop script stays in the client until it is stopped.** `--loop <path>`
+    is one loop at a time (a second loop is refused until the first ends). It
+    shares the one mailbox request channel with normal scripts, so while a loop
+    runs no other script is sent to the in-client executor (other `--script`
+    files run before the loop starts; `--watch` reloads and the stdin prompt
+    run in the loader's own Lua host only, and stdin is skipped while a loop
+    runs). Stopping writes the same stop flag as `--payload.remove()` does,
+    which ends the executor thread (the loop's coroutine does not run its
+    cleanup); the loop's prints are kept in the mailbox's output buffer, so only
+    the newest 1024 bytes are ever readable, and once the output fills, later
+    prints are dropped. A loop that errors reports its error once and ends; a
+    loop that returns ends with `DONE`. A loader killed abruptly leaves the
+    loop's thread running in the client (it polls the mailbox page as long as
+    the client lives). Without a running executor the loop runs in the loader's
+    own Lua host (Esc stops it) and is not counted in the report's loops.
 
 ## Build
 
@@ -656,6 +675,17 @@ Aether's external handle, and the `--stealth` report's `in-client writes` line
 counts the writes and names the client thread that made them (or says `none`
 when the loader stayed external). When the read-only path is in use (no
 executor), the same write APIs only warn that the loader is external.
+
+`--loop <path>` starts that script as a background loop in the in-client
+executor instead of holding the request until it returns: it is sent with the
+loop flag and a new request id and Aether returns at once, then polls the
+mailbox while the loader runs - showing its new prints and keeping its write
+count in the session - and it is stopped when the loader exits or Esc is pressed
+(the stop flag ends the executor's thread; a loop that returns or errors ends on
+its own, and its error is reported once). Without a running executor the loop
+runs as a task in the loader's own Lua host instead (Esc stops it). The
+`--stealth` report's `in-client loops` line shows how many loops were started,
+the writes the loop made and whether it was stopped.
 
 `--inject-force` injects even when the check finds something detectable: it logs
 what was found (a guard module, a thread outside the modules, guard pages, a

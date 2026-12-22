@@ -55,4 +55,5 @@ typedef struct _AETHER_EXEC_MAILBOX {
     char output[1024];       // 0x128 what the script printed
     char script[12288];      // 0x528 the script to run (NUL padded)
     AETHER_EXEC_API api;     // the write API's offsets and root instances
+    uint32_t loop;           // 1 when the request keeps running as a background loop
 } AETHER_EXEC_MAILBOX;

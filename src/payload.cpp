@@ -516,8 +516,8 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
 }
 
 bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
-                      std::size_t& sent, std::string& error) {
+                      std::uint32_t request_id, const ExecApi& api, bool loop,
+                      ExecResult& out, std::size_t& sent, std::string& error) {
     sent = 0;
     error.clear();
     out = {};
@@ -535,9 +535,20 @@ bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view sc
         return false;
     }
 
+    // Whether this request runs as a background loop: set before the request
+    // id, so the executor reads it with the request.
+    const std::uint32_t loop_flag = loop ? 1u : 0u;
+    std::size_t written = 0;
+    if (sys::write_memory(handle, mailbox + ExecMailbox::kLoopOffset, &loop_flag,
+                           sizeof(loop_flag), &written) < 0 ||
+        written != sizeof(loop_flag)) {
+        error = "NtWriteVirtualMemory failed for the loop flag";
+        return false;
+    }
+
     // The write API's offsets and root instances first: the executor's Lua API
     // finds the game and writes the properties through them.
-    std::size_t written = 0;
+    written = 0;
     if (sys::write_memory(handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api),
                            &written) < 0 ||
         written != sizeof(api)) {
@@ -630,6 +641,46 @@ bool poll_exec_script(const Process& process, std::uintptr_t mailbox, std::uint3
         }
         if (out.error.empty()) out.error = "the script failed";
         return true;
+    }
+    return true;
+}
+
+bool poll_exec_loop(const Process& process, std::uintptr_t mailbox, std::uint32_t request_id,
+                     ExecResult& out, bool& finished) {
+    finished = false;
+    ExecHeader header{};
+    if (!process.read(mailbox, &header, sizeof(header))) return false;
+    if (header.magic != ExecHeader::kMagic) return false;
+    out.writes = header.writes;
+    out.thread_id = header.thread_id;
+    out.error.clear();
+    out.output.clear();
+    if (header.request_id != request_id) return true;
+
+    // What the loop printed so far (its prints are appended to the same output
+    // buffer while it runs).
+    const std::size_t length = (std::min)(static_cast<std::size_t>(header.output_length),
+                                          sizeof(ExecMailbox::output) - 1);
+    if (length > 0) {
+        char text[sizeof(ExecMailbox::output)] = {};
+        if (process.read(mailbox + ExecMailbox::kOutputOffset, text, length)) {
+            out.output.assign(text, text_length(text, length));
+        }
+    }
+
+    if (header.failed != 0 || header.request_state == AETHER_EXEC_STATE_FAILED) {
+        finished = true;
+        out.test_ran = false;
+        char text[256] = {};
+        if (process.read(mailbox + ExecMailbox::kErrorOffset, text, sizeof(text))) {
+            out.error.assign(text, text_length(text, sizeof(text)));
+        }
+        if (out.error.empty()) out.error = "the loop failed";
+        return true;
+    }
+    if (header.request_state == AETHER_EXEC_STATE_DONE) {
+        finished = true;
+        out.test_ran = true;
     }
     return true;
 }

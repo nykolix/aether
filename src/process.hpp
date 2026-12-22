@@ -76,6 +76,12 @@ public:
     void set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id) const {
         session_.set_in_client_writes(writes, thread_id);
     }
+    // The background loops started in the client, the writes the loop made and
+    // whether it was stopped; the --stealth report shows them.
+    void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes,
+                              bool stopped) const {
+        session_.set_in_client_loops(loops_started, writes, stopped);
+    }
 
     // For the dashboard: the session's counters and its state lines.
     const StealthSession::Stats& stats() const { return session_.stats(); }

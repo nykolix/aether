@@ -59,6 +59,7 @@ struct ExecMailbox {
     char output[1024] = {};
     char script[12288] = {};
     ExecApi api;
+    std::uint32_t loop = 0;  // 1 when the request runs as a background loop
 
     static constexpr std::uint32_t kMagic = AETHER_EXEC_MAILBOX_MAGIC;
     static constexpr std::size_t kErrorOffset = offsetof(AETHER_EXEC_MAILBOX, error);
@@ -66,6 +67,7 @@ struct ExecMailbox {
     static constexpr std::size_t kScriptOffset = offsetof(AETHER_EXEC_MAILBOX, script);
     static constexpr std::size_t kStopOffset = offsetof(AETHER_EXEC_MAILBOX, stop);
     static constexpr std::size_t kApiOffset = offsetof(AETHER_EXEC_MAILBOX, api);
+    static constexpr std::size_t kLoopOffset = offsetof(AETHER_EXEC_MAILBOX, loop);
     static constexpr std::size_t kMaxScriptBytes = AETHER_EXEC_MAX_SCRIPT;
 };
 static_assert(sizeof(ExecMailbox) == sizeof(AETHER_EXEC_MAILBOX), "exec mailbox layout");
@@ -122,13 +124,22 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
                        bool& finished);
 
 // Sends `script` to the in-client executor: clears the previous output, writes
-// the write API's offsets and roots (`api`) and the script with its length
-// into the mailbox and then a new `request_id` through `handle`, and returns at
-// once; poll with `poll_exec_script` for the answer with the same id. `sent`
-// counts the bytes written.
+// the write API's offsets and roots (`api`), the loop flag (`loop`: the
+// request keeps running as a background loop instead of answering when it
+// yields) and the script with its length into the mailbox and then a new
+// `request_id` through `handle`, and returns at once; poll with
+// `poll_exec_script` for the answer with the same id. `sent` counts the bytes
+// written.
 bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
-                      std::size_t& sent, std::string& error);
+                      std::uint32_t request_id, const ExecApi& api, bool loop,
+                      ExecResult& out, std::size_t& sent, std::string& error);
+
+// Reads a running loop's mailbox through `process`: `out.output` gets the whole
+// text it printed so far, and `out.writes` and `out.thread_id` its counters;
+// `finished` is true when the loop ended (done or failed), with `out.error`
+// saying why when it failed.
+bool poll_exec_loop(const Process& process, std::uintptr_t mailbox, std::uint32_t request_id,
+                     ExecResult& out, bool& finished);
 
 // Reads the mailbox header once: `finished` is true when the answer carries
 // `request_id` (done or failed), and `out` gets what the script printed or its

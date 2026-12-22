@@ -99,6 +99,24 @@ public:
     std::uint64_t bytes_back() const { return bytes_back_; }
     std::string_view last_error() const { return last_error_; }
 
+    // Starts `script` as a background loop in the in-client executor: it is
+    // written like a script with the loop flag and a new request id, and this
+    // returns at once instead of waiting for it to return. poll_loop shows its
+    // prints and write count while it keeps running; stop_loop marks it stopped
+    // (the executor's thread is stopped when the payload is removed, at exit or
+    // when the user asks).
+    bool start_loop(std::string_view script, const ExecApi& api, std::string& error);
+    // Polls the running loop through `process`: `printed` gets the new prints,
+    // `writes` its write count, and `finished` is true once it ended (with
+    // `error` saying why, once, when it failed).
+    bool poll_loop(const Process& process, std::string& printed, std::uint64_t& writes,
+                   bool& finished, std::string& error);
+    void stop_loop();
+    bool loop_running() const { return loop_active_; }
+    std::uint32_t loops_started() const { return loops_started_; }
+    std::uint64_t loop_writes() const { return loop_writes_; }
+    bool loop_stopped() const { return loop_stopped_; }
+
 private:
     HANDLE handle_ = nullptr;  // the injection handle: write and thread rights
     HANDLE thread_ = nullptr;
@@ -122,6 +140,13 @@ private:
     std::uint32_t writes_ = 0;         // writes the executor's thread made
     std::uint32_t client_thread_ = 0;  // the executor thread's id inside the client
     std::string last_error_;
+    std::uint32_t loop_id_ = 0;         // the running loop's request id
+    std::size_t loop_printed_ = 0;      // how much of its output was shown
+    std::uint64_t loop_base_writes_ = 0;  // the write count when the loop started
+    std::uint64_t loop_writes_ = 0;     // writes the loop made
+    std::uint32_t loops_started_ = 0;
+    bool loop_active_ = false;
+    bool loop_stopped_ = false;
 };
 
 }  // namespace aether

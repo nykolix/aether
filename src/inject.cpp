@@ -688,6 +688,80 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     return true;
 }
 
+bool InjectedPayload::start_loop(std::string_view script, const ExecApi& api,
+                                 std::string& error) {
+    error.clear();
+    if (!ready_ || handle_ == nullptr || mailbox_ == 0) {
+        error = "the executor is not running";
+        return false;
+    }
+    if (loop_active_) {
+        error = "a loop is already running";
+        return false;
+    }
+    const std::uint32_t id = ++request_id_;
+    ExecResult out;
+    out.loaded = true;
+    out.image_path = result_.image_path;
+    std::size_t sent = 0;
+    if (!send_exec_script(handle_, mailbox_, script, id, api, true, out, sent, error)) return false;
+    ++scripts_sent_;
+    bytes_sent_ += sent;
+    ++loops_started_;
+    loop_id_ = id;
+    loop_printed_ = 0;
+    loop_base_writes_ = writes_;
+    loop_writes_ = 0;
+    loop_active_ = true;
+    loop_stopped_ = false;
+    return true;
+}
+
+bool InjectedPayload::poll_loop(const Process& process, std::string& printed,
+                                std::uint64_t& writes, bool& finished, std::string& error) {
+    printed.clear();
+    writes = loop_writes_;
+    finished = false;
+    error.clear();
+    if (!loop_active_ || loop_id_ == 0 || mailbox_ == 0) {
+        finished = true;
+        return false;
+    }
+    ExecResult out;
+    bool done = false;
+    if (!poll_exec_loop(process, mailbox_, loop_id_, out, done)) return true;
+    if (out.thread_id != 0) {
+        client_thread_ = out.thread_id;
+        result_.thread_id = out.thread_id;
+    }
+    if (out.writes >= loop_base_writes_) {
+        loop_writes_ = out.writes - loop_base_writes_;
+    }
+    if (out.writes > writes_) writes_ = out.writes;
+    writes = loop_writes_;
+    if (out.output.size() > loop_printed_) {
+        printed = out.output.substr(loop_printed_);
+        loop_printed_ = out.output.size();
+    }
+    if (done) {
+        loop_active_ = false;
+        loop_id_ = 0;
+        if (!out.error.empty()) {
+            error = out.error;
+            last_error_ = out.error;
+        }
+        finished = true;
+    }
+    return true;
+}
+
+void InjectedPayload::stop_loop() {
+    if (!loop_active_) return;
+    loop_active_ = false;
+    loop_id_ = 0;
+    loop_stopped_ = true;
+}
+
 void InjectedPayload::remove() {
     if (handle_ == nullptr) {
         thread_ = nullptr;
@@ -705,6 +779,13 @@ void InjectedPayload::remove() {
         integrity_ = {};
         writes_ = 0;
         client_thread_ = 0;
+        loop_id_ = 0;
+        loop_printed_ = 0;
+        loop_base_writes_ = 0;
+        loop_writes_ = 0;
+        loops_started_ = 0;
+        loop_active_ = false;
+        loop_stopped_ = false;
         return;
     }
 
@@ -751,6 +832,13 @@ void InjectedPayload::remove() {
     integrity_ = {};
     writes_ = 0;
     client_thread_ = 0;
+    loop_id_ = 0;
+    loop_printed_ = 0;
+    loop_base_writes_ = 0;
+    loop_writes_ = 0;
+    loops_started_ = 0;
+    loop_active_ = false;
+    loop_stopped_ = false;
 
     sys::close(handle_);
     handle_ = nullptr;
