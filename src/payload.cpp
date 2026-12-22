@@ -106,7 +106,7 @@ bool resolve_export(const Process& process, std::uintptr_t module_base, const ch
     if (!read_exports_directory(process, module_base, exports)) return false;
     for (DWORD i = 0; i < exports.NumberOfNames && i < 100000; ++i) {
         DWORD name_rva = 0;
-        if (!process.read(module_base + exports.AddressOfNames + i * sizeof(DWORD), &name_rva)) {
+        if (!process.read(module_base + exports.AddressOfNames + i * sizeof(DWORD), name_rva)) {
             return false;
         }
         std::string candidate;
@@ -114,12 +114,12 @@ bool resolve_export(const Process& process, std::uintptr_t module_base, const ch
         if (candidate != name) continue;
         WORD ordinal = 0;
         if (!process.read(module_base + exports.AddressOfNameOrdinals + i * sizeof(WORD),
-                          &ordinal)) {
+                          ordinal)) {
             return false;
         }
         DWORD function_rva = 0;
         if (!process.read(module_base + exports.AddressOfFunctions + ordinal * sizeof(DWORD),
-                          &function_rva)) {
+                          function_rva)) {
             return false;
         }
         if (function_rva >= directory.VirtualAddress &&
@@ -271,7 +271,7 @@ bool resolve_imports(const Process& process, HANDLE handle, const ParsedImage& p
                 DWORD function_rva = 0;
                 if (!process.read(module_base + exports.AddressOfFunctions +
                                       (ordinal - exports.Base) * sizeof(DWORD),
-                                  &function_rva)) {
+                                  function_rva)) {
                     error = "could not read an ordinal import of " + dll_name;
                     return false;
                 }
