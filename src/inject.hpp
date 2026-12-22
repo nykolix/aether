@@ -80,6 +80,18 @@ public:
     // report shows them.
     const IntegrityPatch& integrity() const { return integrity_; }
 
+    // While the executor runs, every random 200-1200 ms, reads the patched
+    // integrity check sites back through `process` and rewrites the bypass
+    // through the injection handle at any site where the original bytes are
+    // back (the client or its anti-tamper re-validated them). Each re-apply
+    // increments the write count and is logged.
+    void poll_integrity(const Process& process);
+    // How many re-applications of the bypass ran.
+    std::uint64_t integrity_reapplied() const { return integrity_.reapplied; }
+    // Reads the patched sites back now through `process`: how many still hold
+    // the bypass (0 when none were patched).
+    std::size_t integrity_holding(const Process& process) const;
+
     // The writes the in-client executor's thread made (the write APIs' property
     // writes and Instance.new) and that thread's id inside the client; the
     // --stealth report shows them.
@@ -135,6 +147,7 @@ private:
     std::vector<std::uint8_t> stub_original_;  // the bytes it replaced
     std::uint32_t stub_protect_ = 0;            // the page's protection before the write
     IntegrityPatch integrity_;                 // the integrity check sites patched
+    std::uint64_t next_integrity_ms_ = 0;      // when the sites are read back next
     ExecResult result_;
     std::uint32_t request_id_ = 0;
     std::uint64_t scripts_sent_ = 0;

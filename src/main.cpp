@@ -358,6 +358,12 @@ int wmain(int argc, wchar_t** argv) {
             process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
                                          payload.loop_stopped());
             process.set_in_client_calls(payload.calls(), payload.client_thread());
+            // Whether the patched integrity check sites still hold the bypass,
+            // read now when the report is printed (before the payload is
+            // removed and its originals put back).
+            const std::size_t holding = payload.integrity_holding(process);
+            process.set_integrity_reapply(
+                aether::integrity_reapply_summary(payload.integrity(), holding));
         }
         payload.remove();   // remove the payload before the loader exits
         if (options.stealth) process.print_report();
@@ -698,6 +704,9 @@ int wmain(int argc, wchar_t** argv) {
     // into the session for the report, and an error is reported once. The loop
     // ends on its own (returns or fails) or when the loader stops it.
     auto poll_loop = [&]() {
+        // While the executor runs, re-apply the integrity bypass if the client
+        // restored the patched check sites (read back at random intervals).
+        payload.poll_integrity(process);
         if (!loop_started) return;
         std::string printed;
         std::uint64_t loop_writes = 0;
@@ -806,6 +815,7 @@ int wmain(int argc, wchar_t** argv) {
         std::string line;
         while (true) {
             if (options.watch) poll_script_changes(host, options.scripts, stamps);
+            payload.poll_integrity(process);  // re-apply the bypass if restored
             std::printf("> ");
             std::fflush(stdout);
             if (!std::getline(std::cin, line)) break;

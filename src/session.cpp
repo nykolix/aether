@@ -367,6 +367,10 @@ void StealthSession::set_in_client_calls(std::uint32_t calls, std::uint32_t thre
     calls_thread_ = thread_id;
 }
 
+void StealthSession::set_integrity_reapply(std::string_view report) {
+    integrity_reapply_.assign(report.data(), report.size());
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -910,6 +914,10 @@ void StealthSession::print_report() {
                     "Humanoid:TakeDamage)\n",
                     static_cast<unsigned>(in_client_calls_), calls_thread_);
     }
+    std::printf("  integrity re-apply     : %s\n",
+                integrity_reapply_.empty()
+                    ? "not run (no injection, or the sites were not patched)"
+                    : integrity_reapply_.c_str());
     std::printf("  disguise             : %s\n",
                 disguise_.empty() ? "none" : disguise_.c_str());
     std::printf("  anti-tamper markers : %s\n",

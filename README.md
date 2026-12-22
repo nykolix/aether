@@ -101,10 +101,17 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   (`xor rax, rax; ret; nop`), making its page writable for the write and
   putting the old protection back. Sites outside an executable region are
   counted as found but not patched. The original bytes and protections are put
-  back when the executor is removed. The `--stealth` report's `integrity
-  checks` line says how many sites were found and patched, says `no check site
-  found` (not clear) when none matched, and `unknown (...)` when the module
-  could not be scanned.
+  back when the executor is removed. While the executor runs, every random
+  200-1200 ms the patched sites are read back through the read session; at
+  any site whose bytes no longer hold the bypass (the original bytes are back,
+  so the client or its anti-tamper re-validated them) the bypass is rewritten
+  through the injection handle (page made writable, old protection put back),
+  the write count is incremented and the re-apply is logged. The `--stealth`
+  report's `integrity checks` line says how many sites were found and patched,
+  says `no check site found` (not clear) when none matched, and `unknown (...)`
+  when the module could not be scanned; its `integrity re-apply` line says how
+  many re-applications ran and whether the patched sites still held the bypass
+  when the report was printed.
 - `src/payload.cpp` - the executor image and its manual mapping: reads
   `aether-exec.dll` next to `aether.exe` (a self-contained PE: the Luau VM plus
   the bootstrap entry), allocates `SizeOfImage` with `NtAllocateVirtualMemory`,
@@ -574,6 +581,22 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     calls are only counted for the `--stealth` report (`in-client calls`:
     count and the executor thread's id), which is Aether's own count, not the
     client's.
+32. **A bypass re-apply is the same raw patch, only later.** The re-apply
+    reads the sites through the read session and rewrites the bypass through
+    the injection handle (temporary PAGE_EXECUTE_READWRITE, old protection put
+    back) from the loader's own loops (the dashboard, the stdin prompt, the
+    script wait and the loop wait) at most every random 200-1200 ms; it only
+    runs while the loader is in one of those loops, so while it sits blocked
+    in `std::getline` or the loader is not running, nothing is re-applied. It
+    rewrites the bypass at any site whose 5 bytes are not the bypass (not
+    only when they are exactly the saved original), so a client that patched
+    the site itself gets overwritten too, and it cannot tell a restored site
+    from one that was never ours. Each re-apply increments the write count
+    (the `in-client writes` count then includes Aether's re-applies, not only
+    the executor thread's writes) and is logged. The "still hold the bypass"
+    count is sampled when the report is being prepared, just before the
+    payload is removed and its originals put back; it is a snapshot of that
+    moment, not proof the client's checks accept the bypass.
 
 ## Build
 
@@ -674,7 +697,9 @@ the `integrity checks` line shows how many anti-tamper integrity check sites
 were found in the client's module and patched for the executor's changes (the
 mapped pages, the client-module stub and the patched bytes), or `no check site
 found` when none matched, or `unknown (...)` when the module could not be
-scanned;
+scanned; the `integrity re-apply` line shows how many times the bypass was
+rewritten after the client restored the patched sites while the executor ran,
+and whether the sites still held the bypass when the report was printed;
 the `injected scripts` line shows how many scripts were sent to the in-client
 executor, the bytes written into its mailbox, the bytes read back, and the last
 error (or `none`).

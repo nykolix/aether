@@ -146,6 +146,10 @@ public:
     // The client method calls the in-client executor's thread made (Destroy,
     // TakeDamage) and that thread's id; the report shows them.
     void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id);
+    // The integrity bypass re-applications: how many ran and whether the
+    // patched sites still held the bypass when the report was printed; the
+    // report shows them.
+    void set_integrity_reapply(std::string_view report);
 
     // Reads memory. Every region the range touches is queried first: a free,
     // reserved, guard or no-access region makes the read fail before any read
@@ -233,6 +237,7 @@ private:
     bool loop_stopped_ = false;           // the loop was stopped by the loader
     std::uint32_t in_client_calls_ = 0;   // client method calls made in the executor
     std::uint32_t calls_thread_ = 0;      // the thread that made them
+    std::string integrity_reapply_;       // the bypass re-applications (report line)
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

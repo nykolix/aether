@@ -30,6 +30,7 @@ struct IntegrityPatch {
     std::uintptr_t module_base = 0;
     std::size_t sites_found = 0;
     std::size_t sites_patched = 0;
+    std::uint64_t reapplied = 0;  // how many times the bypass was rewritten
     std::vector<Site> sites;
 };
 
@@ -49,6 +50,23 @@ bool patch_integrity_sites(HANDLE handle, IntegrityPatch& out);
 
 // Puts the original bytes and protection back at every patched site.
 void restore_integrity_sites(HANDLE handle, IntegrityPatch& out);
+
+// Reads every patched site back through `process` (the read session) and
+// rewrites the bypass through the injection handle at any site where the
+// original bytes are back (the client or its anti-tamper re-validated them):
+// the page is made writable for the rewrite and its protection put back.
+// Returns how many sites were re-applied; `out.reapplied` counts them.
+std::size_t reapply_integrity_sites(const Process& process, HANDLE handle,
+                                     IntegrityPatch& out);
+
+// Reads every patched site back through `process` now: returns how many still
+// hold the bypass (the caller shows it in the report next to `sites_patched`).
+std::size_t integrity_sites_holding(const Process& process, const IntegrityPatch& patch);
+
+// One line for the --stealth report: how many re-applications ran and whether
+// the patched sites still hold the bypass when the report is printed
+// (`holding`: how many do), or that no site was patched, or "unknown (...)".
+std::string integrity_reapply_summary(const IntegrityPatch& patch, std::size_t holding);
 
 // One line for the --stealth report: how many sites were found and patched, or
 // that no site was found, or "unknown (...)" when the module could not be

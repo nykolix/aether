@@ -2,6 +2,7 @@
 
 #include "log.hpp"
 #include "scrub.hpp"
+#include "stealth.hpp"
 #include "syscall.hpp"
 
 namespace aether {
@@ -673,7 +674,10 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
                 break;
             }
         }
-        if (waited < kScriptWaitMs) Sleep(kPayloadPollMs);
+        if (waited < kScriptWaitMs) {
+            poll_integrity(process);  // re-apply the bypass if the client restored it
+            Sleep(kPayloadPollMs);
+        }
     }
     result_ = out;
     if (!answered) {
@@ -765,6 +769,26 @@ void InjectedPayload::stop_loop() {
     loop_stopped_ = true;
 }
 
+void InjectedPayload::poll_integrity(const Process& process) {
+    if (!ready_ || handle_ == nullptr || integrity_.sites_patched == 0) return;
+    const std::uint64_t now = GetTickCount64();
+    if (now < next_integrity_ms_) return;
+    // A new random interval until the next read-back.
+    next_integrity_ms_ =
+        now + static_cast<std::uint64_t>(stealth::random_between(200u, 1201u));
+    const std::size_t count = reapply_integrity_sites(process, handle_, integrity_);
+    if (count == 0) return;
+    writes_ += static_cast<std::uint32_t>(count);  // the re-applies are writes too
+    LOG_INFO("integrity checks: re-applied the bypass at %zu site(s) (%llu re-application(s) "
+             "so far)",
+             count, static_cast<unsigned long long>(integrity_.reapplied));
+}
+
+std::size_t InjectedPayload::integrity_holding(const Process& process) const {
+    if (integrity_.sites_patched == 0) return 0;
+    return integrity_sites_holding(process, integrity_);
+}
+
 void InjectedPayload::remove() {
     if (handle_ == nullptr) {
         thread_ = nullptr;
@@ -780,6 +804,7 @@ void InjectedPayload::remove() {
         stub_original_.clear();
         stub_protect_ = 0;
         integrity_ = {};
+        next_integrity_ms_ = 0;
         writes_ = 0;
         client_thread_ = 0;
         calls_ = 0;
@@ -834,6 +859,7 @@ void InjectedPayload::remove() {
     stub_original_.clear();
     stub_protect_ = 0;
     integrity_ = {};
+    next_integrity_ms_ = 0;
     writes_ = 0;
     client_thread_ = 0;
     calls_ = 0;

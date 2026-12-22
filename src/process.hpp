@@ -87,6 +87,11 @@ public:
     void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id) const {
         session_.set_in_client_calls(calls, thread_id);
     }
+    // The integrity bypass re-applications and whether the sites still hold
+    // the bypass; the --stealth report shows them.
+    void set_integrity_reapply(std::string_view report) const {
+        session_.set_integrity_reapply(report);
+    }
 
     // For the dashboard: the session's counters and its state lines.
     const StealthSession::Stats& stats() const { return session_.stats(); }

@@ -168,6 +168,77 @@ void restore_integrity_sites(HANDLE handle, IntegrityPatch& out) {
     }
 }
 
+// Whether `bytes` are the bypass written at a check site.
+bool holds_bypass(const std::uint8_t* bytes) {
+    return std::memcmp(bytes, kBypass, kBypassBytes) == 0;
+}
+
+std::string integrity_reapply_summary(const IntegrityPatch& patch, std::size_t holding) {
+    if (!patch.scanned) {
+        const std::string why =
+            patch.detail.empty() ? std::string("the client's module could not be scanned")
+                                  : patch.detail;
+        return "unknown (" + why + ")";
+    }
+    if (patch.sites_patched == 0) {
+        return "not run (no check site was patched, so there is no bypass to re-apply)";
+    }
+    char text[160];
+    std::snprintf(text, sizeof(text),
+                   "%llu re-application(s) of the bypass; at the report %zu of %zu patched "
+                   "site(s) still hold it",
+                   static_cast<unsigned long long>(patch.reapplied), holding,
+                   patch.sites_patched);
+    return text;
+}
+
+std::size_t reapply_integrity_sites(const Process& process, HANDLE handle,
+                                     IntegrityPatch& out) {
+    if (handle == nullptr) return 0;
+    std::size_t count = 0;
+    for (IntegrityPatch::Site& site : out.sites) {
+        if (!site.patched || site.original.size() != kBypassBytes || site.address == 0) continue;
+        std::uint8_t bytes[kBypassBytes] = {};
+        if (!process.read(site.address, bytes, kBypassBytes)) continue;
+        if (holds_bypass(bytes)) continue;  // the site still holds the bypass
+
+        // The original bytes are back (the client or its anti-tamper
+        // re-validated them): rewrite the bypass.
+        std::uintptr_t page = site.address;
+        std::size_t page_size = kBypassBytes;
+        std::uint32_t old_protect = 0;
+        if (sys::protect_virtual_memory(handle, &page, &page_size, PAGE_EXECUTE_READWRITE,
+                                         &old_protect) < 0) {
+            continue;
+        }
+        std::size_t written = 0;
+        const auto status =
+            sys::write_memory(handle, site.address, kBypass, kBypassBytes, &written);
+        std::uintptr_t restore_base = site.address;
+        std::size_t restore_size = kBypassBytes;
+        std::uint32_t restored = 0;
+        if (sys::protect_virtual_memory(handle, &restore_base, &restore_size, old_protect,
+                                         &restored) < 0) {
+            LOG_WARN("integrity checks: could not put back the protection after re-applying the "
+                     "bypass");
+        }
+        if (status < 0 || written != kBypassBytes) continue;
+        ++count;
+        ++out.reapplied;
+    }
+    return count;
+}
+
+std::size_t integrity_sites_holding(const Process& process, const IntegrityPatch& patch) {
+    std::size_t holding = 0;
+    for (const IntegrityPatch::Site& site : patch.sites) {
+        if (!site.patched || site.address == 0) continue;
+        std::uint8_t bytes[kBypassBytes] = {};
+        if (process.read(site.address, bytes, kBypassBytes) && holds_bypass(bytes)) ++holding;
+    }
+    return holding;
+}
+
 std::string integrity_summary(const IntegrityPatch& patch) {
     if (!patch.scanned) {
         const std::string why = patch.detail.empty()
