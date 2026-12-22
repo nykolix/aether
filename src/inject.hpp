@@ -45,16 +45,21 @@ void check_injection(const Process& process, InjectCheck& out);
 // every module; when no stub can be placed the thread starts at the entry. It
 // waits until the mailbox says the Luau state started and the built-in test
 // script ran, then overwrites the mapped image's DOS and NT headers (its first
-// page) with zeros through a write handle opened for that write and closed right
-// after, so a region scan sees private executable pages without an MZ/PE
-// header (the image's code and data keep working; the headers are not read
-// after startup), and removes the stub and the image before the loader exits.
-// The executor's thread names itself a neutral Windows-looking name
-// (NtSetInformationThread, ThreadNameInformation) and the name it set is read
-// back for the report; a name it could not set is logged here and ignored.
+// page) with zeros right after, so a region scan sees private executable pages
+// without an MZ/PE header (the image's code and data keep working; the headers
+// are not read after startup), and removes the stub and the image before the
+// loader exits. The executor's thread names itself a neutral Windows-looking
+// name (NtSetInformationThread, ThreadNameInformation) and the name it set is
+// read back for the report; a name it could not set is logged here and ignored.
 // After the stub is placed, the anti-tamper's integrity check sites in the
 // client's module are found and patched (below) so the checks do not flag the
 // mapped image's pages, the stub and the patched bytes.
+// When the kernel helper driver holds the client (--driver), every write
+// (scripts, loop starts, the stop flag, mailbox clears and the final wipe and
+// the image's headers) goes through it and no write handle of Aether's own is
+// opened for the client; a driver write that fails is logged and the bytes go
+// through a write handle opened for the fallback. Without the driver each
+// write opens a write-only handle for that write and closes it right after.
 class InjectedPayload {
 public:
     InjectedPayload() = default;
@@ -189,26 +194,34 @@ private:
     // PROCESS_VM_OPERATION | PROCESS_VM_WRITE (the thread right is only asked
     // for when NtCreateThreadEx is called), so no handle to the client sits in
     // Aether's handle table between writes. It is closed again after the
-    // write (close_write).
-    bool open_write(std::string& error);
+    // writes (close_write). With the kernel helper driver holding the client
+    // no handle is opened for a plain write (`need_handle` false): the driver
+    // does the write; a real handle is still opened when the write also
+    // changes a page's protection (`need_handle` true: the integrity sites,
+    // the start stub and freeing the pages).
+    bool open_write(std::string& error, bool need_handle = false);
     void close_write();
     // Clears the mailbox after an answer was read: its script, output and
     // error areas are overwritten with zeros and script_length and
-    // output_length are reset, through a write handle opened for this write
-    // and closed right after. A clear that fails is logged.
+    // output_length are reset through the driver when it holds the client,
+    // else through a write handle opened for this clear and closed right
+    // after. A clear that fails is logged.
     bool clear_mailbox();
     // Overwrites the whole mailbox page (the header's magic and counters, the
     // error, output and script areas, the write API block and the loop slots)
-    // with zeros right before it is freed, through the removal's write
-    // handle, so a memory scan during the removal sees no mailbox magic. A
-    // wipe that fails is logged and the run goes on.
+    // with zeros right before it is freed, through the driver when it holds
+    // the client, else through a write handle opened for the wipe and closed
+    // right after, so a memory scan during the removal sees no mailbox magic.
+    // A wipe that fails is logged and the run goes on.
     bool wipe_mailbox_page();
     // Overwrites the mapped image's DOS and NT headers (its first page) with
-    // zeros once the executor's thread reported ready: a write handle is opened
-    // for this write and closed right after. A failed zeroing is logged and
-    // the run goes on.
+    // zeros once the executor's thread reported ready, through the driver
+    // when it holds the client, else through a write handle opened for this
+    // write and closed right after. A failed zeroing is logged and the run
+    // goes on.
     void zero_image_headers();
 
+    const Process* process_ = nullptr;  // the client (for the driver and the fallback)
     HANDLE handle_ = nullptr;  // the open write handle (only during a write burst)
     std::uint32_t pid_ = 0;    // the client's pid (to reopen a write handle)
     HANDLE thread_ = nullptr;

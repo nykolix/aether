@@ -6,6 +6,7 @@
 #include <fstream>
 #include <vector>
 
+#include "log.hpp"
 #include "scrub.hpp"
 #include "syscall.hpp"
 
@@ -532,13 +533,64 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
     return true;
 }
 
-bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
-                      std::size_t& sent, std::string& error) {
+bool write_payload(const Process& process, HANDLE handle, std::uintptr_t address,
+                   const void* buffer, std::size_t size, const char* what,
+                   std::string& error) {
+    if (address == 0 || buffer == nullptr || size == 0) {
+        error = std::string("nothing to write for the ") + what;
+        return false;
+    }
+    if (process.driver_active()) {
+        std::int32_t status = 0;
+        if (process.driver_write(address, buffer, size, status)) return true;
+        // The driver write failed: log it, note the fallback for the report and
+        // write the same bytes through a user-mode write handle.
+        process.note_driver_write_fallback(status);
+        char code[24];
+        std::snprintf(code, sizeof(code), "0x%08X", static_cast<unsigned>(status));
+        LOG_WARN("driver: the write of %s failed (status %s); writing it through a user-mode "
+                 "write handle instead",
+                 what, code);
+        HANDLE fallback = handle;
+        bool opened = false;
+        if (fallback == nullptr) {
+            const auto open_status =
+                sys::open_process(process.pid(), PROCESS_VM_OPERATION | PROCESS_VM_WRITE, &fallback);
+            if (open_status < 0 || fallback == nullptr) {
+                error = std::string("could not open a write handle for the ") + what;
+                return false;
+            }
+            opened = true;
+        }
+        std::size_t written = 0;
+        const auto written_status = sys::write_memory(fallback, address, buffer, size, &written);
+        if (opened) sys::close(fallback);
+        if (written_status < 0 || written != size) {
+            error = std::string("NtWriteVirtualMemory failed for the ") + what;
+            return false;
+        }
+        return true;
+    }
+    if (handle == nullptr) {
+        error = std::string("the client's write handle is not open for the ") + what;
+        return false;
+    }
+    std::size_t written = 0;
+    const auto status = sys::write_memory(handle, address, buffer, size, &written);
+    if (status < 0 || written != size) {
+        error = std::string("NtWriteVirtualMemory failed for the ") + what;
+        return false;
+    }
+    return true;
+}
+
+bool send_exec_script(const Process& process, HANDLE handle, std::uintptr_t mailbox,
+                      std::string_view script, std::uint32_t request_id, const ExecApi& api,
+                      ExecResult& out, std::size_t& sent, std::string& error) {
     sent = 0;
     error.clear();
     out = {};
-    if (handle == nullptr || mailbox == 0) {
+    if (mailbox == 0) {
         error = "the executor is not running";
         return false;
     }
@@ -554,52 +606,40 @@ bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view sc
 
     // The write API's offsets and root instances first: the executor's Lua API
     // finds the game and writes the properties through them.
-    std::size_t written = 0;
-    if (sys::write_memory(handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api),
-                           &written) < 0 ||
-        written != sizeof(api)) {
-        error = "NtWriteVirtualMemory failed for the write API's offsets";
+    if (!write_payload(process, handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api),
+                        "write API's offsets", error)) {
         return false;
     }
-    sent += written;
+    sent += sizeof(api);
 
     // The script and its length first, then the request id (the executor polls
     // the id, so it sees a complete script).
     std::vector<char> text(script.begin(), script.end());
-    written = 0;
     if (!text.empty() &&
-        (sys::write_memory(handle, mailbox + ExecMailbox::kScriptOffset, text.data(), text.size(),
-                           &written) < 0 ||
-         written != text.size())) {
-        error = "NtWriteVirtualMemory failed for the script";
+        !write_payload(process, handle, mailbox + ExecMailbox::kScriptOffset, text.data(),
+                        text.size(), "script", error)) {
         return false;
     }
     const std::uint32_t script_length = static_cast<std::uint32_t>(script.size());
-    written = 0;
-    if (sys::write_memory(handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, script_length),
-                          &script_length, sizeof(script_length), &written) < 0 ||
-        written != sizeof(script_length)) {
-        error = "NtWriteVirtualMemory failed for the script length";
+    if (!write_payload(process, handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, script_length),
+                        &script_length, sizeof(script_length), "script length", error)) {
         return false;
     }
-    written = 0;
-    if (sys::write_memory(handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, request_id),
-                          &request_id, sizeof(request_id), &written) < 0 ||
-        written != sizeof(request_id)) {
-        error = "NtWriteVirtualMemory failed for the request id";
+    if (!write_payload(process, handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, request_id),
+                        &request_id, sizeof(request_id), "request id", error)) {
         return false;
     }
     sent += text.size();
     return true;
 }
 
-bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
-                     std::string_view script, std::uint32_t request_id, const ExecApi& api,
-                     ExecResult& out, std::size_t& sent, std::string& error) {
+bool send_exec_loop(const Process& process, HANDLE handle, std::uintptr_t mailbox,
+                    std::uint32_t slot, std::string_view script, std::uint32_t request_id,
+                    const ExecApi& api, ExecResult& out, std::size_t& sent, std::string& error) {
     sent = 0;
     error.clear();
     out = {};
-    if (handle == nullptr || mailbox == 0) {
+    if (mailbox == 0) {
         error = "the executor is not running";
         return false;
     }
@@ -620,14 +660,11 @@ bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
                                 static_cast<std::uintptr_t>(slot) * ExecMailbox::kLoopSlotSize;
 
     // The write API's offsets and root instances first.
-    std::size_t written = 0;
-    if (sys::write_memory(handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api), &written) <
-            0 ||
-        written != sizeof(api)) {
-        error = "NtWriteVirtualMemory failed for the write API's offsets";
+    if (!write_payload(process, handle, mailbox + ExecMailbox::kApiOffset, &api, sizeof(api),
+                        "write API's offsets", error)) {
         return false;
     }
-    sent += written;
+    sent += sizeof(api);
 
     // The slot's state as running, its output length and error cleared, its
     // writes reset and its stop flag as 0: the executor starts the loop once
@@ -636,59 +673,38 @@ bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
     const std::uint32_t running = AETHER_EXEC_STATE_RUNNING;
     const std::uint32_t zero = 0;
     const char nul = '\0';
-    written = 0;
-    if (sys::write_memory(handle, base + ExecMailbox::kLoopStateOffset, &running,
-                           sizeof(running), &written) < 0 ||
-        written != sizeof(running)) {
-        error = "NtWriteVirtualMemory failed for the loop state";
+    if (!write_payload(process, handle, base + ExecMailbox::kLoopStateOffset, &running,
+                        sizeof(running), "loop state", error)) {
         return false;
     }
-    written = 0;
-    if (sys::write_memory(handle, base + ExecMailbox::kLoopOutputLengthOffset, &zero,
-                           sizeof(zero), &written) < 0 ||
-        written != sizeof(zero)) {
-        error = "NtWriteVirtualMemory failed for the loop's output length";
+    if (!write_payload(process, handle, base + ExecMailbox::kLoopOutputLengthOffset, &zero,
+                        sizeof(zero), "loop's output length", error)) {
         return false;
     }
-    written = 0;
-    if (sys::write_memory(handle, base + ExecMailbox::kLoopErrorOffset, &nul, sizeof(nul),
-                           &written) < 0 ||
-        written != sizeof(nul)) {
-        error = "NtWriteVirtualMemory failed for the loop's error";
+    if (!write_payload(process, handle, base + ExecMailbox::kLoopErrorOffset, &nul, sizeof(nul),
+                        "loop's error", error)) {
         return false;
     }
-    written = 0;
-    if (sys::write_memory(handle, base + ExecMailbox::kLoopStopOffset, &zero, sizeof(zero),
-                           &written) < 0 ||
-        written != sizeof(zero)) {
-        error = "NtWriteVirtualMemory failed for the loop's stop flag";
+    if (!write_payload(process, handle, base + ExecMailbox::kLoopStopOffset, &zero, sizeof(zero),
+                        "loop's stop flag", error)) {
         return false;
     }
 
     // The script (in the shared script area) and its length, then the slot's
     // new request id: the executor sees the complete script when the id changes.
     std::vector<char> text(script.begin(), script.end());
-    written = 0;
     if (!text.empty() &&
-        (sys::write_memory(handle, mailbox + ExecMailbox::kScriptOffset, text.data(), text.size(),
-                           &written) < 0 ||
-         written != text.size())) {
-        error = "NtWriteVirtualMemory failed for the script";
+        !write_payload(process, handle, mailbox + ExecMailbox::kScriptOffset, text.data(),
+                        text.size(), "script", error)) {
         return false;
     }
     const std::uint32_t script_length = static_cast<std::uint32_t>(script.size());
-    written = 0;
-    if (sys::write_memory(handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, script_length),
-                           &script_length, sizeof(script_length), &written) < 0 ||
-        written != sizeof(script_length)) {
-        error = "NtWriteVirtualMemory failed for the script length";
+    if (!write_payload(process, handle, mailbox + offsetof(AETHER_EXEC_MAILBOX, script_length),
+                        &script_length, sizeof(script_length), "script length", error)) {
         return false;
     }
-    written = 0;
-    if (sys::write_memory(handle, base + ExecMailbox::kLoopRequestIdOffset, &request_id,
-                           sizeof(request_id), &written) < 0 ||
-        written != sizeof(request_id)) {
-        error = "NtWriteVirtualMemory failed for the loop's request id";
+    if (!write_payload(process, handle, base + ExecMailbox::kLoopRequestIdOffset, &request_id,
+                        sizeof(request_id), "loop's request id", error)) {
         return false;
     }
     sent += text.size();
@@ -812,13 +828,12 @@ bool read_exec_slot(const Process& process, std::uintptr_t mailbox, std::uint32_
     return true;
 }
 
-bool write_exec_stop(HANDLE handle, std::uintptr_t mailbox) {
-    if (handle == nullptr || mailbox == 0) return false;
+bool write_exec_stop(const Process& process, HANDLE handle, std::uintptr_t mailbox) {
+    if (mailbox == 0) return false;
     const std::uint32_t stop = 1;
-    std::size_t written = 0;
-    return sys::write_memory(handle, mailbox + ExecMailbox::kStopOffset, &stop, sizeof(stop),
-                             &written) >= 0 &&
-           written == sizeof(stop);
+    std::string error;
+    return write_payload(process, handle, mailbox + ExecMailbox::kStopOffset, &stop, sizeof(stop),
+                         "stop flag", error);
 }
 
 }  // namespace aether

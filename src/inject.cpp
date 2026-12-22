@@ -515,8 +515,11 @@ InjectedPayload::~InjectedPayload() {
     remove();
 }
 
-bool InjectedPayload::open_write(std::string& error) {
+bool InjectedPayload::open_write(std::string& error, bool need_handle) {
     if (handle_ != nullptr) return true;
+    // The kernel helper driver holds the client: a plain write goes through
+    // it, so no write handle is opened for the client.
+    if (!need_handle && process_ != nullptr && process_->driver_active()) return true;
     if (pid_ == 0) {
         error = "the client's pid is not known";
         return false;
@@ -537,7 +540,7 @@ void InjectedPayload::close_write() {
 }
 
 bool InjectedPayload::clear_mailbox() {
-    if (pid_ == 0 || mailbox_ == 0) return false;
+    if (process_ == nullptr || pid_ == 0 || mailbox_ == 0) return false;
     std::string open_error;
     if (!open_write(open_error)) {
         LOG_WARN("mailbox: %s; the mailbox was not cleared", open_error.c_str());
@@ -549,31 +552,27 @@ bool InjectedPayload::clear_mailbox() {
                                    ExecMailbox::kErrorOffset};
     const std::size_t sizes[3] = {sizeof(ExecMailbox::script), sizeof(ExecMailbox::output),
                                    sizeof(ExecMailbox::error)};
+    const char* names[3] = {"script area", "output area", "error area"};
     for (int i = 0; i < 3 && ok; ++i) {
         const std::vector<char> zeros(sizes[i], '\0');
-        std::size_t written = 0;
-        if (sys::write_memory(handle_, mailbox_ + areas[i], zeros.data(), zeros.size(), &written) <
-                0 ||
-            written != zeros.size()) {
+        std::string error;
+        if (!write_payload(*process_, handle_, mailbox_ + areas[i], zeros.data(), zeros.size(),
+                            names[i], error)) {
             ok = false;
         }
     }
     // Reset the two length fields.
     const std::uint32_t zero = 0;
-    if (ok) {
-        std::size_t written = 0;
-        if (sys::write_memory(handle_, mailbox_ + offsetof(AETHER_EXEC_MAILBOX, script_length),
-                              &zero, sizeof(zero), &written) < 0 ||
-            written != sizeof(zero)) {
-            ok = false;
-        }
-        written = 0;
-        if (ok &&
-            (sys::write_memory(handle_, mailbox_ + offsetof(AETHER_EXEC_MAILBOX, output_length),
-                               &zero, sizeof(zero), &written) < 0 ||
-             written != sizeof(zero))) {
-            ok = false;
-        }
+    std::string error;
+    if (ok && !write_payload(*process_, handle_,
+                              mailbox_ + offsetof(AETHER_EXEC_MAILBOX, script_length), &zero,
+                              sizeof(zero), "script length", error)) {
+        ok = false;
+    }
+    if (ok && !write_payload(*process_, handle_,
+                              mailbox_ + offsetof(AETHER_EXEC_MAILBOX, output_length), &zero,
+                              sizeof(zero), "output length", error)) {
+        ok = false;
     }
     close_write();
     if (!ok) {
@@ -586,7 +585,7 @@ bool InjectedPayload::clear_mailbox() {
 }
 
 bool InjectedPayload::wipe_mailbox_page() {
-    if (handle_ == nullptr || mailbox_ == 0) {
+    if (process_ == nullptr || mailbox_ == 0) {
         mailbox_wiped_ = false;
         mailbox_wipe_detail_ = "no write handle was open for it";
         LOG_WARN("mailbox: the final wipe failed (no write handle was open); the run goes on");
@@ -595,13 +594,14 @@ bool InjectedPayload::wipe_mailbox_page() {
     // The whole mailbox page: the header's magic and counters, the error,
     // output and script areas, the write API block and the loop slots.
     const std::vector<char> zeros(kMailboxPageSize, '\0');
-    std::size_t written = 0;
-    if (sys::write_memory(handle_, mailbox_, zeros.data(), zeros.size(), &written) < 0 ||
-        written != zeros.size()) {
+    std::string error;
+    if (!write_payload(*process_, handle_, mailbox_, zeros.data(), zeros.size(),
+                        "final mailbox wipe", error)) {
         mailbox_wiped_ = false;
-        mailbox_wipe_detail_ = "the write failed (NtWriteVirtualMemory)";
-        LOG_WARN("mailbox: the final wipe failed (NtWriteVirtualMemory); the page was freed as "
-                 "it was and the run goes on");
+        mailbox_wipe_detail_ = "the write failed (" + error + ")";
+        LOG_WARN("mailbox: the final wipe failed (%s); the page was freed as it was and the run "
+                 "goes on",
+                 error.c_str());
         return false;
     }
     mailbox_wiped_ = true;
@@ -610,12 +610,10 @@ bool InjectedPayload::wipe_mailbox_page() {
 }
 
 void InjectedPayload::zero_image_headers() {
-    if (remote_ == 0 || image_size_ == 0) return;
+    if (remote_ == 0 || image_size_ == 0 || process_ == nullptr) return;
     // The mapped image's first page holds its DOS and NT headers; the image's
     // code and data keep working (the headers are not read after startup), and
     // a region scan then sees private executable pages without an MZ/PE header.
-    // The zeroing goes through a write handle opened for this write and closed
-    // right after.
     std::string open_error;
     if (!open_write(open_error)) {
         headers_zero_error_ = open_error;
@@ -626,14 +624,15 @@ void InjectedPayload::zero_image_headers() {
     constexpr std::size_t kHeaderPage = 0x1000;
     const std::size_t bytes = (std::min)(kHeaderPage, static_cast<std::size_t>(image_size_));
     const std::vector<char> zeros(bytes, '\0');
-    std::size_t written = 0;
-    const bool zeroed =
-        sys::write_memory(handle_, remote_, zeros.data(), zeros.size(), &written) >= 0 &&
-        written == zeros.size();
+    std::string error;
+    const bool zeroed = write_payload(*process_, handle_, remote_, zeros.data(), zeros.size(),
+                                       "mapped image's PE headers", error);
     close_write();
     if (!zeroed) {
-        headers_zero_error_ = "NtWriteVirtualMemory failed";
-        LOG_WARN("executor: the mapped image's PE headers could not be zeroed; the run goes on");
+        headers_zero_error_ = error;
+        LOG_WARN("executor: the mapped image's PE headers could not be zeroed (%s); the run goes "
+                 "on",
+                 error.c_str());
         return;
     }
     headers_zeroed_ = true;
@@ -641,6 +640,7 @@ void InjectedPayload::zero_image_headers() {
 
 bool InjectedPayload::start(const Process& process, std::string& error) {
     remove();
+    process_ = &process;
 
     // The executor image: aether-exec.dll (the Luau VM plus the bootstrap).
     std::vector<std::uint8_t> image;
@@ -795,11 +795,12 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     out.loaded = true;
     out.image_path = result_.image_path;
     std::size_t sent = 0;
-    // The script is written through a write handle opened for this write and
-    // closed right after.
+    // The script is written through the kernel helper driver when it holds the
+    // client, else through a write handle opened for this write and closed
+    // right after.
     if (!open_write(error)) return false;
     const bool sent_ok =
-        send_exec_script(handle_, mailbox_, script, id, api, out, sent, error);
+        send_exec_script(process, handle_, mailbox_, script, id, api, out, sent, error);
     close_write();
     if (!sent_ok) return false;
     ++scripts_sent_;
@@ -875,10 +876,12 @@ bool InjectedPayload::start_loop(const Process& process, std::string_view script
     out.loaded = true;
     out.image_path = result_.image_path;
     std::size_t sent = 0;
-    // The loop is started through a write handle opened for this write and
-    // closed right after.
+    // The loop is started through the kernel helper driver when it holds the
+    // client, else through a write handle opened for this write and closed
+    // right after.
     if (!open_write(error)) return false;
-    const bool sent_ok = send_exec_loop(handle_, mailbox_, slot, script, id, api, out, sent, error);
+    const bool sent_ok =
+        send_exec_loop(process, handle_, mailbox_, slot, script, id, api, out, sent, error);
     close_write();
     if (!sent_ok) return false;
     ++scripts_sent_;
@@ -973,9 +976,10 @@ void InjectedPayload::stop_loops() {
         if (loop.running && !loop.stopped) any = true;
     }
     if (!any) return;
-    // The running loops' stop flags are written through a write handle opened
-    // for this and closed right after; if it cannot be opened, the loops are
-    // still marked stopped (the payload's removal ends the executor's thread).
+    // The running loops' stop flags are written through the kernel helper
+    // driver when it holds the client, else through a write handle opened for
+    // this and closed right after; if it cannot be opened, the loops are still
+    // marked stopped (the payload's removal ends the executor's thread).
     std::string open_error;
     const bool have_handle = open_write(open_error);
     if (!have_handle) {
@@ -985,18 +989,17 @@ void InjectedPayload::stop_loops() {
     }
     for (LoopState& loop : loops_) {
         if (!loop.running || loop.stopped) continue;
-        if (have_handle) {
+        if (have_handle && process_ != nullptr) {
             const std::uint32_t stop = 1;
-            std::size_t written = 0;
-            if (sys::write_memory(handle_,
-                                  mailbox_ + ExecMailbox::kLoopsOffset +
-                                      static_cast<std::uintptr_t>(loop.slot) *
-                                          ExecMailbox::kLoopSlotSize +
-                                      ExecMailbox::kLoopStopOffset,
-                                  &stop, sizeof(stop), &written) < 0 ||
-                written != sizeof(stop)) {
-                LOG_WARN("loops: the stop flag for slot %u could not be written",
-                         static_cast<unsigned>(loop.slot));
+            std::string error;
+            if (!write_payload(*process_, handle_,
+                               mailbox_ + ExecMailbox::kLoopsOffset +
+                                   static_cast<std::uintptr_t>(loop.slot) *
+                                       ExecMailbox::kLoopSlotSize +
+                                   ExecMailbox::kLoopStopOffset,
+                               &stop, sizeof(stop), "loop's stop flag", error)) {
+                LOG_WARN("loops: the stop flag for slot %u could not be written (%s)",
+                         static_cast<unsigned>(loop.slot), error.c_str());
             }
         }
         loop.running = false;
@@ -1036,7 +1039,9 @@ void InjectedPayload::poll_integrity(const Process& process) {
     // write handle (closed right after the rewrite).
     if (!integrity_any_restored(process, integrity_)) return;
     std::string open_error;
-    if (!open_write(open_error)) {
+    // The re-apply changes a page's protection, which needs a real write
+    // handle even when the kernel helper driver holds the client.
+    if (!open_write(open_error, true)) {
         LOG_WARN("integrity checks: %s; the bypass could not be re-applied", open_error.c_str());
         return;
     }
@@ -1080,12 +1085,16 @@ void InjectedPayload::remove() {
         mailbox_wiped_ = false;
         mailbox_wipe_detail_.clear();
         loops_.clear();
+        process_ = nullptr;
+        pid_ = 0;
         return;
     }
 
-    // The removal's writes (stop flag, restored bytes, the final mailbox wipe
-    // and the freed pages) go through a write handle opened for this and
-    // closed at the end.
+    // The removal's writes (the stop flag, the final mailbox wipe) go through
+    // the kernel helper driver when it holds the client, else through a write
+    // handle opened for this and closed at the end; the restored bytes and the
+    // freed pages need a real write handle and are handled below when the
+    // thread has ended.
     std::string open_error;
     if (!open_write(open_error)) {
         LOG_WARN("executor: %s; leaving its image at 0x%llX, its start stub and its patched "
@@ -1100,9 +1109,9 @@ void InjectedPayload::remove() {
         }
     } else {
         bool ended = true;
-        if (mailbox_ != 0) {
+        if (mailbox_ != 0 && process_ != nullptr) {
             // Tell the executor's thread to stop: it ends after its loop.
-            write_exec_stop(handle_, mailbox_);
+            write_exec_stop(*process_, handle_, mailbox_);
             if (thread_ != nullptr) {
                 const auto status = sys::wait(thread_, kPayloadWaitMs);
                 ended = static_cast<std::uint32_t>(status) != kStatusTimeout;
@@ -1113,6 +1122,18 @@ void InjectedPayload::remove() {
             thread_ = nullptr;
         }
         if (ended) {
+            // Restoring the check sites and the start stub and freeing the
+            // pages need a real handle (page protection changes and
+            // NtFreeVirtualMemory): with the kernel helper driver holding the
+            // client, one is opened for this now that the thread has ended.
+            if (handle_ == nullptr) {
+                std::string remove_error;
+                if (!open_write(remove_error, true)) {
+                    LOG_WARN("executor: %s; its image at 0x%llX, its start stub and its check "
+                             "sites are left in place",
+                             remove_error.c_str(), static_cast<unsigned long long>(remote_));
+                }
+            }
             // Put the integrity check sites' own bytes back first, then the
             // bytes where the start stub was written.
             restore_integrity_sites(handle_, integrity_);
@@ -1124,9 +1145,9 @@ void InjectedPayload::remove() {
                 // is freed, so a memory scan during the removal sees no
                 // mailbox magic.
                 wipe_mailbox_page();
-                sys::free_memory(handle_, mailbox_, kMailboxPageSize);
+                if (handle_ != nullptr) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
             }
-            if (remote_ != 0 && image_size_ != 0) {
+            if (remote_ != 0 && image_size_ != 0 && handle_ != nullptr) {
                 sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
             }
         } else {
@@ -1160,6 +1181,7 @@ void InjectedPayload::remove() {
     calls_ = 0;
     mailbox_clears_ = 0;
     loops_.clear();
+    process_ = nullptr;
     pid_ = 0;
 }
 

@@ -159,24 +159,35 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
 bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResult& out,
                        bool& finished);
 
+// Writes `size` bytes at `address` in the client for the payload: through the
+// kernel helper driver when it holds the client (`--driver` loaded it), else
+// through the user-mode write handle `handle` (opened for this write burst;
+// nullptr when the driver is active and no handle was opened). A driver write
+// that fails is logged and the bytes go through a write handle opened for the
+// fallback; returns false (with `error` saying which write failed) when the
+// bytes were not all written.
+bool write_payload(const Process& process, HANDLE handle, std::uintptr_t address,
+                   const void* buffer, std::size_t size, const char* what,
+                   std::string& error);
+
 // Sends `script` to the in-client executor: writes the write API's offsets and
 // roots (`api`) and the script with its length into the mailbox and then a new
-// `request_id` through `handle`, and returns at once; poll with
-// `poll_exec_script` for the answer with the same id. `sent` counts the bytes
-// written.
-bool send_exec_script(HANDLE handle, std::uintptr_t mailbox, std::string_view script,
-                      std::uint32_t request_id, const ExecApi& api, ExecResult& out,
-                      std::size_t& sent, std::string& error);
+// `request_id` through `handle` (or the kernel helper driver when it holds the
+// client), and returns at once; poll with `poll_exec_script` for the answer
+// with the same id. `sent` counts the bytes written.
+bool send_exec_script(const Process& process, HANDLE handle, std::uintptr_t mailbox,
+                      std::string_view script, std::uint32_t request_id, const ExecApi& api,
+                      ExecResult& out, std::size_t& sent, std::string& error);
 
 // Sends `script` as a loop in the mailbox's slot `slot`: writes the write
 // API's offsets and roots, the slot's state as running, its output length and
 // error cleared, its stop flag as 0, the script and its length, and then the
-// slot's new `request_id`, all through `handle`, and returns at once; poll with
-// `read_exec_slot` for its state, prints, writes and error. `sent` counts the
-// bytes written.
-bool send_exec_loop(HANDLE handle, std::uintptr_t mailbox, std::uint32_t slot,
-                     std::string_view script, std::uint32_t request_id, const ExecApi& api,
-                     ExecResult& out, std::size_t& sent, std::string& error);
+// slot's new `request_id`, all through `handle` (or the kernel helper driver
+// when it holds the client), and returns at once; poll with `read_exec_slot`
+// for its state, prints, writes and error. `sent` counts the bytes written.
+bool send_exec_loop(const Process& process, HANDLE handle, std::uintptr_t mailbox,
+                    std::uint32_t slot, std::string_view script, std::uint32_t request_id,
+                    const ExecApi& api, ExecResult& out, std::size_t& sent, std::string& error);
 
 // Reads the mailbox header and one loop slot through `process`: `started` is
 // true once the executor has the loop (the slot is active) or has ended it,
@@ -193,7 +204,8 @@ bool read_exec_slot(const Process& process, std::uintptr_t mailbox, std::uint32_
 bool poll_exec_script(const Process& process, std::uintptr_t mailbox, std::uint32_t request_id,
                       ExecResult& out, bool& finished, std::size_t& received);
 
-// Writes the stop flag into the mailbox (through `handle`'s write handle).
-bool write_exec_stop(HANDLE handle, std::uintptr_t mailbox);
+// Writes the stop flag into the mailbox (through the kernel helper driver when
+// it holds the client, else through `handle`).
+bool write_exec_stop(const Process& process, HANDLE handle, std::uintptr_t mailbox);
 
 }  // namespace aether

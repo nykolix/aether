@@ -3,8 +3,9 @@
 // file to aether.exe with --driver <path>. Aether loads it on demand with
 // NtLoadDriver, opens \\.\AetherHelper and asks it to open the client; the
 // driver opens the client inside the kernel, so no process handle to the client
-// sits in Aether's own handle table, and reads chunks and queries regions
-// through that kernel handle. Aether unloads it with NtUnloadDriver on exit.
+// sits in Aether's own handle table, and reads chunks, queries regions and
+// writes chunks through that kernel handle. Aether unloads it with
+// NtUnloadDriver on exit.
 //
 // The requests and IOCTL codes live in ../src/driver_ioctl.h and must match
 // the user-mode side (src/driver.cpp).
@@ -69,6 +70,33 @@ static NTSTATUS AetherRead(PVOID buffer, ULONG in_length, ULONG out_length) {
     __try {
         ProbeForRead((PVOID)(ULONG_PTR)input.address, input.size, 1);
         RtlCopyMemory(buffer, (PVOID)(ULONG_PTR)input.address, input.size);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = GetExceptionCode();
+    }
+    KeUnstackDetachProcess(&apc);
+    return status;
+}
+
+// Writes `size` bytes of the client at `address` from the bytes that follow
+// the request header in the IRP's system buffer.
+static NTSTATUS AetherWrite(PVOID buffer, ULONG in_length) {
+    AETHER_WRITE_INPUT input;
+    KAPC_STATE apc;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (buffer == NULL || in_length < sizeof(AETHER_WRITE_INPUT)) return STATUS_INVALID_PARAMETER;
+    RtlCopyMemory(&input, buffer, sizeof(input));
+    if (g_process == NULL) return STATUS_INVALID_DEVICE_STATE;
+    if (input.size == 0 || input.size > AETHER_DRIVER_MAX_WRITE ||
+        input.size > in_length - sizeof(AETHER_WRITE_INPUT)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    KeStackAttachProcess(g_process, &apc);
+    __try {
+        ProbeForWrite((PVOID)(ULONG_PTR)input.address, input.size, 1);
+        RtlCopyMemory((PVOID)(ULONG_PTR)input.address,
+                      (PUCHAR)buffer + sizeof(AETHER_WRITE_INPUT), input.size);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         status = GetExceptionCode();
     }
@@ -154,6 +182,9 @@ static NTSTATUS AetherDeviceControl(PDEVICE_OBJECT device, PIRP irp) {
     }
     case IOCTL_AETHER_BASIC:
         status = AetherBasic(buffer, out_length, &written);
+        break;
+    case IOCTL_AETHER_WRITE:
+        status = AetherWrite(buffer, in_length);
         break;
     default:
         status = STATUS_INVALID_DEVICE_REQUEST;

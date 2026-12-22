@@ -256,6 +256,23 @@ void StealthSession::set_driver(const std::wstring& driver_path) {
     driver_path_ = driver_path;
 }
 
+bool StealthSession::driver_write(std::uintptr_t address, const void* buffer, std::size_t size,
+                                   std::int32_t& status) {
+    status = -1;
+    if (!driver_active_) return false;
+    if (address == 0 || buffer == nullptr || size == 0) return false;
+    ++stats_.syscalls;
+    if (!driver_.write(address, buffer, size, status)) return false;
+    ++stats_.driver_writes;
+    last_activity_ms_ = now_ms();
+    return true;
+}
+
+void StealthSession::note_driver_write_fallback(std::int32_t status) {
+    (void)status;
+    ++stats_.driver_write_fallbacks;
+}
+
 void StealthSession::set_rate(std::uint32_t per_second) {
     rate_per_second_ = per_second;
     rate_window_start_ms_ = 0.0;
@@ -775,18 +792,32 @@ void StealthSession::print_report() {
     report_print("stealth session report\n");
     if (driver_active_) {
         const std::string driver_text(driver_.path_text());
-        report_print("  read path             : kernel helper driver \"%s\" (%llu reads, %llu region "
-                     "queries; the driver opened the client in the kernel, no handle to the client "
-                     "in the loader's pid)\n",
-                     driver_text.empty() ? "unknown" : driver_text.c_str(),
-                     static_cast<unsigned long long>(s.driver_reads),
-                     static_cast<unsigned long long>(s.driver_queries));
+        if (s.driver_write_fallbacks > 0) {
+            report_print("  read path             : kernel helper driver \"%s\" (%llu reads, %llu "
+                         "region queries, %llu writes through the driver, %llu writes through the "
+                         "user-mode handle after a driver write failed; the driver opened the "
+                         "client in the kernel, no handle to the client in the loader's pid)\n",
+                         driver_text.empty() ? "unknown" : driver_text.c_str(),
+                         static_cast<unsigned long long>(s.driver_reads),
+                         static_cast<unsigned long long>(s.driver_queries),
+                         static_cast<unsigned long long>(s.driver_writes),
+                         static_cast<unsigned long long>(s.driver_write_fallbacks));
+        } else {
+            report_print("  read path             : kernel helper driver \"%s\" (%llu reads, %llu "
+                         "region queries, %llu writes through the driver; the driver opened the "
+                         "client in the kernel, no handle to the client in the loader's pid)\n",
+                         driver_text.empty() ? "unknown" : driver_text.c_str(),
+                         static_cast<unsigned long long>(s.driver_reads),
+                         static_cast<unsigned long long>(s.driver_queries),
+                         static_cast<unsigned long long>(s.driver_writes));
+        }
     } else if (!driver_fallback_.empty()) {
-        report_print("  read path             : user-mode handle (--driver could not be used: %s)\n",
+        report_print("  read path             : user-mode handle (--driver could not be used: %s; "
+                     "reads and writes through Aether's user-mode handles)\n",
                      driver_fallback_.c_str());
     } else {
         report_print("  read path             : user-mode handle (no --driver; the client's handle "
-                     "is open only during bursts)\n");
+                     "is open only during bursts, and writes go through a write handle)\n");
     }
     report_print("  handle rights        : %s (0x%X)\n", mask_text(mask).c_str(), mask);
     if (s.query_escalated) {

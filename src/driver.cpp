@@ -166,6 +166,29 @@ bool KernelHelper::read(std::uintptr_t address, void* buffer, std::size_t size, 
     return got > 0;
 }
 
+bool KernelHelper::write(std::uintptr_t address, const void* buffer, std::size_t size,
+                         std::int32_t& status) {
+    status = -1;
+    if (device_ == nullptr || !process_open_) return false;
+    if (address == 0 || buffer == nullptr || size == 0 || size > AETHER_DRIVER_MAX_WRITE) {
+        return false;
+    }
+
+    // The request header and the bytes to write in one system buffer
+    // (METHOD_BUFFERED).
+    std::vector<char> data(sizeof(AETHER_WRITE_INPUT) + size);
+    AETHER_WRITE_INPUT input{};
+    input.address = address;
+    input.size = static_cast<unsigned long>(size);
+    std::memcpy(data.data(), &input, sizeof(input));
+    std::memcpy(data.data() + sizeof(AETHER_WRITE_INPUT), buffer, size);
+    std::uint32_t returned = 0;
+    status = sys::device_io_control(device_, IOCTL_AETHER_WRITE, data.data(),
+                                    static_cast<std::uint32_t>(data.size()), nullptr, 0,
+                                    &returned);
+    return status >= 0;
+}
+
 bool KernelHelper::query_region(std::uintptr_t address, DriverMemoryInfo& out,
                                 std::int32_t& status) {
     out = {};

@@ -53,6 +53,10 @@ public:
     // failure).
     bool read(std::uintptr_t address, void* buffer, std::size_t size, std::size_t& got,
               std::int32_t& status);
+    // Writes `size` bytes at `address` inside the kernel (the request header
+    // and the bytes go in one request).
+    bool write(std::uintptr_t address, const void* buffer, std::size_t size,
+               std::int32_t& status);
     bool query_region(std::uintptr_t address, DriverMemoryInfo& out, std::int32_t& status);
     bool basic_information(DriverBasicInfo& out, std::int32_t& status);
 

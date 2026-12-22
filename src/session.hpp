@@ -69,6 +69,8 @@ public:
         std::uint64_t bursts_backward = 0;  // bursts that read from the end toward the start
         std::uint64_t driver_reads = 0;    // reads served by the kernel helper driver
         std::uint64_t driver_queries = 0;  // region queries served by the driver
+        std::uint64_t driver_writes = 0;   // writes served by the kernel helper driver
+        std::uint64_t driver_write_fallbacks = 0;  // driver writes that failed and used the handle
         std::uint64_t scripts_sent = 0;    // scripts sent to the in-client executor
         std::uint64_t script_bytes_sent = 0;  // script bytes written into its mailbox
         std::uint64_t script_bytes_back = 0;  // prints and errors read back from it
@@ -106,10 +108,23 @@ public:
     // Decoy reads issued after each real read (default 1; 0 disables them).
     void set_decoys(std::uint32_t per_read);
     // The kernel helper driver (--driver <path>): when it can be loaded and
-    // opens the client, reads and region queries go through it and no process
-    // handle to the client sits in Aether's handle table; otherwise the session
-    // falls back to the user-mode handle.
+    // opens the client, reads, region queries and writes go through it and no
+    // process handle to the client sits in Aether's handle table; otherwise the
+    // session falls back to the user-mode handle.
     void set_driver(const std::wstring& driver_path);
+    // The kernel helper driver holds the client: writes go through it and no
+    // write handle of Aether's own is opened for the client.
+    bool driver_active() const { return driver_active_; }
+    // Writes `size` bytes at `address` through the kernel helper driver:
+    // false when the driver is not active or its write failed (`status` gets
+    // the driver's status, negative on failure); the caller then writes
+    // through the user-mode write handle.
+    bool driver_write(std::uintptr_t address, const void* buffer, std::size_t size,
+                      std::int32_t& status);
+    // A driver write failed (`status`) and the bytes went through the
+    // user-mode write handle instead; the report's read path line shows how
+    // many did.
+    void note_driver_write_fallback(std::int32_t status);
     // Caps read syscalls at this many per second (0 = no cap): a read that
     // would cross the cap sleeps briefly until the window rolls over.
     void set_rate(std::uint32_t per_second);

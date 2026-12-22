@@ -21,9 +21,15 @@
 // Process basic information (ZwQueryInformationProcess / ProcessBasicInformation):
 // no input, output PROCESS_BASIC_INFORMATION (48 bytes).
 #define IOCTL_AETHER_BASIC CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Write: input { ULONG64 address; ULONG size; ULONG pad }, followed by the
+// bytes to write in the same buffer (sizeof(AETHER_WRITE_INPUT) + size bytes),
+// no output.
+#define IOCTL_AETHER_WRITE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x806, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // The largest read one request carries (the same as the largest chunk).
 #define AETHER_DRIVER_MAX_READ 0x80000u
+// The largest write one request carries (the whole mailbox page).
+#define AETHER_DRIVER_MAX_WRITE 0x8000u
 
 // The requests Aether sends the driver.
 typedef struct _AETHER_OPEN_INPUT {
@@ -40,3 +46,9 @@ typedef struct _AETHER_READ_INPUT {
     unsigned long size;
     unsigned long pad;
 } AETHER_READ_INPUT;
+
+typedef struct _AETHER_WRITE_INPUT {
+    unsigned long long address;
+    unsigned long size;
+    unsigned long pad;
+} AETHER_WRITE_INPUT;

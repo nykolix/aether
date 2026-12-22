@@ -236,7 +236,7 @@ std::string audit_profile(const AuditFacts& facts) {
 // The kernel helper driver's device and service.
 std::string audit_driver(bool driver_active, std::string_view driver_fallback) {
     if (driver_active) {
-        return "visible (the kernel helper driver read the client: device "
+        return "visible (the kernel helper driver read and wrote the client: device "
                "\\\\.\\RuntimeBrokerHelper, service RuntimeBrokerHelper; the service key is "
                "removed when the driver is unloaded)";
     }

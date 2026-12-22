@@ -87,35 +87,46 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   module instead of the payload entry outside every module (without a cave it
   starts at the entry). The handle is opened only for the injection, with
   `PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_CREATE_THREAD`; as soon as
-  the thread is started it is closed again, and every later write (a script,
-  the stop flag, a restored stub, an integrity re-apply) opens a handle with
-  only `PROCESS_VM_OPERATION | PROCESS_VM_WRITE` for that write and closes it
-  right after, so no handle to the client carries the thread right after
-  startup and no write handle is held between writes (the read session's handle
-  is only open during bursts). After the stub is placed, the anti-tamper's
+  the thread is started it is closed again. Every later write (a script, a loop
+  start, the stop flag, a mailbox clear or the final wipe, the image's headers)
+  goes through the kernel helper driver when it holds the client (`--driver`):
+  the driver writes the bytes inside the kernel and no write handle of Aether's
+  own is opened for the client; a driver write that fails is logged and that
+  write falls back to a write handle opened for it. Without the driver each
+  write opens a handle with only `PROCESS_VM_OPERATION | PROCESS_VM_WRITE` for
+  that write and closes it right after, so no handle to the client carries the
+  thread right after startup and no write handle is held between writes (the
+  read session's handle is only open during bursts). A write that also changes
+  a page's protection or frees the pages (the restored stub, the integrity
+  re-apply and restore, `NtFreeVirtualMemory`) always uses a real write
+  handle, even with the driver. After the stub is placed, the anti-tamper's
   integrity check sites are found and patched (below, `src/integrity.cpp`) so
   the checks do not flag the mapped pages, the stub and the patched bytes. It
   polls the mailbox through the read session until the Luau state started and
   the test script ran, reads back the neutral name the executor's thread set
   for itself (a name it could not set is logged and the run goes on), then
   overwrites the mapped image's DOS and NT headers
-  (its first page) with zeros through a write handle opened for that write and
-  closed right after, so a region scan sees private executable pages without an
+  (its first page) with zeros through the driver when it holds the client,
+  else through a write handle opened for that write and closed right after, so
+  a region scan sees private executable pages without an
   MZ/PE header (a zeroing that fails is logged and the run goes on), and
   removes it before the loader exits
   (`NtFreeVirtualMemory` after the executor's thread has ended, and the original
-  bytes put back at the stub and at every patched check site; the removal opens
-  one write handle for these writes, the final wipe included, and closes it at
-  the end). After a script's
+  bytes put back at the stub and at every patched check site; the final wipe
+  goes through the driver when it holds the client, else through the removal's
+  write handle, and the freed pages use a write handle opened for the removal
+  when the driver held the client). After a script's
   answer (its prints and error) is read, or a loop's last prints once the loop
   has ended, the mailbox's script, output and error areas are overwritten with
-  zeros and script_length and output_length reset through a write handle opened
+  zeros and script_length and output_length reset through the driver when it
+  holds the client, else through a write handle opened
   for that clear and closed right after, so script text and prints do not stay
   in the client's memory; a clear that fails is logged and the run goes on.
   When the payload is removed, the whole mailbox page (the header's magic and
   counters, the error, output and script areas, the write API block and the
-  loop slots) is overwritten with zeros through the removal's write handle
-  right before it is freed, so a memory scan during the removal sees no mailbox
+  loop slots) is overwritten with zeros through the driver when it holds the
+  client, else through the removal's write handle, right before it is freed, so
+  a memory scan during the removal sees no mailbox
   magic; a wipe that fails is logged and the run goes on.
   Otherwise the loader stays external and read-only (no thread, no memory writes)
   and logs why.
@@ -239,7 +250,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   (`RuntimeBrokerHelper`, `ImagePath` `\??\<full path>`), loads it on demand with
   `NtLoadDriver`, opens `\\.\RuntimeBrokerHelper` with `NtOpenFile` and asks the driver
   (via `NtDeviceIoControlFile`: `IOCTL_AETHER_OPEN` / `CLOSE` / `QUERY` / `READ`
-  / `BASIC`) to open the client and serve reads and region queries, so no
+  / `BASIC` / `WRITE`) to open the client and serve reads, region queries and
+  writes, so no
   process handle to the client sits in Aether's own handle table; on exit it
   closes the device, stops the driver with `NtUnloadDriver` and removes the
   service key. When registry access, the load or the open fails, it reports why
@@ -565,13 +577,19 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     run (a driver list or a loaded-module scan sees it and its file name), the
     service key stays in the registry while it runs (removed on exit), and the
     same pacing and page checks still run: pauses, decoys, burst caps, backward
-    bursts, rate cap and guard pauses are unchanged, and a read or query still
-    goes through the driver one request at a time. The driver's reads copy the
-    whole chunk in one request (`AETHER_DRIVER_MAX_READ` 512 KiB) and the
+    bursts, rate cap and guard pauses are unchanged, and a read, query or write
+    still goes through the driver one request at a time. The driver's reads copy
+    the whole chunk in one request (`AETHER_DRIVER_MAX_READ` 512 KiB), its
+    writes take the header and the bytes in one request
+    (`AETHER_DRIVER_MAX_WRITE` 32 KiB, the whole mailbox page), and the
     driver's own page query and basic-info request are the same user-mode
     calls made inside the kernel, not a different check. When the driver cannot
-    be loaded or refuses a request, the session falls back to the user-mode
-    handle and the report says which path read the client.
+    be loaded the session falls back to the user-mode handle, and a driver
+    write that fails is logged and that write falls back to a write handle;
+    the report says which path read and wrote the client. Writes that change a
+    page's protection or free the pages (the restored stub, the integrity
+    re-apply and restore, `NtFreeVirtualMemory`) still use a real write
+    handle opened for them, even with the driver.
 25. **The re-check runs when the report is printed, not after it.** The
     self-check is run a second time inside the report, after the burst handle is
     closed and the run's reads and scripts are done, and its result is shown
@@ -581,16 +599,21 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     a place, 128 MiB of file, 64 MiB of heap), so what was already out of its
     reach then is still out of it. A re-check that cannot run is reported as
     unknown, not as clear.
-26. **The window app is a thin wrapper.** `aether.exe` (the window app) has no
-    console and no command-line flags: it wraps the same read-only session,
-    offsets, Lua host and API, and its output box shows the same log lines the
-    console version prints. It attaches read-only when Run script is first
-    clicked and keeps that attachment until the window closes; it does not
-    inject, run the dashboard or the tree browser, or use the `--flags` (use
-    `aether-cli.exe` for those). It writes no log file unless a previous
-    `runtime.offsets` exists, leaves the temp copies and the driver alone, and
-    the script it runs is bounded to 30 seconds of `task.wait` tasks. It is the
-    same never-run-against-a-live-client code as the console version.
+26. **The window app is a thin wrapper, built into the same aether.exe.** With
+    no arguments `aether.exe` opens the window app: Win32 controls only, no
+    console window and no command-line flags (it wraps the same read-only
+    session, offsets, Lua host and API, and its output box shows the same log
+    lines the console version prints). It attaches read-only when Run script is
+    first clicked and keeps that attachment until the window closes; it does
+    not inject, run the dashboard or the tree browser, or use the flags. It
+    writes no log file unless a previous `runtime.offsets` exists, leaves the
+    temp copies and the driver alone, and the script it runs is bounded to 30
+    seconds of `task.wait` tasks. With arguments (or with `--cli` alone) the
+    same `aether.exe` is the console version: it attaches to the parent's
+    console (or opens a console window when it has arguments and no parent
+    console is there), binds its standard streams to it in UTF-8, and is the
+    same never-run-against-a-live-client code for the flags, the dashboard and
+    scripts from stdin.
 27. **A forced injection is detectable by design.** `--inject-force` skips the
     gate, not the detection: the payload is still mapped memory (not in the
     client's module list) started by a thread that jumps from a stub inside the
@@ -693,19 +716,26 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     count is sampled when the report is being prepared, just before the
     payload is removed and its originals put back; it is a snapshot of that
     moment, not proof the client's checks accept the bypass.
-34. **The write handle is short-lived, not invisible.** After the executor's
-    thread is started the injection handle is closed and each write reopens a
-    handle with `PROCESS_VM_OPERATION | PROCESS_VM_WRITE` and closes it right
-    after; a handle-enumeration scan taken during a write still sees that
-    handle (it is a foreign handle to the client), and one taken between writes
-    sees no write handle. The open does not carry write access between writes,
-    so it no longer shows a write-and-thread handle for the whole run, but the
-    writes themselves (script, stop flag, restored bytes, freed pages) are all
-    done through Aether's own process, not through the client's thread. The
-    telltale names are neutral now (the instance metatable is "Instance",
-    the driver's device is `\\.\RuntimeBrokerHelper`, and up to nine
-    `RuntimeBroker<N>.exe` copies are tried before the original file name is
-    used); the "aether" in longer literals (`aether.offsets`, the legacy
+34. **The write handle is short-lived, not invisible.** With `--driver` the
+    kernel helper driver writes the mailbox (scripts, loop starts, the stop
+    flag, the clears, the final wipe and the image's headers) inside the kernel
+    and no write handle of Aether's own is opened for those writes; a driver
+    write that fails is logged and that write falls back to a write handle.
+    Without the driver (or on that fallback) each write opens a handle with
+    `PROCESS_VM_OPERATION | PROCESS_VM_WRITE` and closes it right after; a
+    handle-enumeration scan taken during such a write still sees that handle
+    (it is a foreign handle to the client), and one taken between writes sees
+    no write handle. Writes that change a page's protection or free the pages
+    (the restored stub, the integrity re-apply and restore,
+    `NtFreeVirtualMemory`) always open a real write handle, even with the
+    driver, so a scan during the removal can still see one. The open does not
+    carry write access between writes, so it no longer shows a
+    write-and-thread handle for the whole run, but the writes themselves are
+    done through Aether's own process (or the driver), not through the client's
+    thread. The telltale names are neutral now (the instance metatable is
+    "Instance", the driver's device is `\\.\RuntimeBrokerHelper`, and up to
+    nine `RuntimeBroker<N>.exe` copies are tried before the original file name
+    is used); the "aether" in longer literals (`aether.offsets`, the legacy
     profile name, and `--help` text) is
     still not scrubbed, the neutral copies stay in the temp folder, and the
     handles and `NtProtectVirtualMemory` windows are still observable while a
@@ -722,7 +752,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     on its own from one that was stopped).
 36. **A mailbox clear is a write, not a wipe of the page.** After reading an
     answer, the mailbox's script, output and error areas are overwritten with
-    zeros and script_length and output_length reset through a write handle
+    zeros and script_length and output_length reset through the kernel helper
+    driver when it holds the client, else through a write handle
     opened for that clear and closed right after; the header's magic, request id,
     request state, writes, calls, thread id, the API block and the loop flag
     stay as they are, so the page still carries the mailbox's magic and the last
@@ -765,7 +796,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     assigning to them only warns that the loader is external.
 38. **Zeroing the header removes the MZ/PE signature, not the image's footprint.**
     Once the executor's thread reported ready, the mapped image's first page
-    (its DOS and NT headers) is overwritten with zeros through a write handle
+    (its DOS and NT headers) is overwritten with zeros through the kernel
+    helper driver when it holds the client, else through a write handle
     opened for that write and closed right after, so a region scan of the
     private memory sees no MZ/PE header; the pages are still private memory
     (not in the client's module list) and their protections are unchanged, and
@@ -868,15 +900,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 46. **The final wipe zeroes the page in one write, after the thread has ended.**
     The whole mailbox page (32 KiB: the header's magic and counters, the error,
     output and script areas, the write API block and the loop slots) is
-    overwritten with zeros through the removal's write handle right before the
+    overwritten with zeros through the kernel helper driver when it holds the
+    client, else through the removal's write handle, right before the
     page is freed, so the page carries no mailbox magic from that write until
     it is freed. The wipe runs only after the executor's thread has ended: a
     thread that did not end leaves the page as it was, a removal whose write
-    handle could not be opened does not wipe either, and the wipe is one
-    `NtWriteVirtualMemory` call, so a scan taken during the write can still see
-    a half-wiped page. A wipe that fails (a write error) is logged and the page
-    is freed as it was; the report's `mailbox` line says whether the final wipe
-    ran, failed, or did not run (its thread did not end, or no mailbox was
+    handle could not be opened (without the driver) does not wipe either, and
+    the wipe is one write request, so a scan taken during the write can still
+    see a half-wiped page. A wipe that fails (a write error) is logged and the
+    page is freed as it was; the report's `mailbox` line says whether the final
+    wipe ran, failed, or did not run (its thread did not end, or no mailbox was
     mapped), and the clears before it are still counted as before.
 47. **The stale-copy cleanup only deletes the nine names, from the temp folder.**
     When this process is running from one of the `RuntimeBroker.exe` ...
@@ -900,12 +933,13 @@ clone Luau.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 build\Release\aether.exe
-build\Release\aether-cli.exe --help
+build\Release\aether.exe --help
 ```
 
 There is no Windows toolchain in this chat, so the build is done by GitHub
 Actions: `.github/workflows/windows.yml` runs the two commands above and uploads
-`aether.exe` (the window app), `aether-cli.exe` (the console version) and
+`aether.exe` (the window app with no arguments, the console version with
+arguments) and
 `aether-exec.dll` (the in-client executor image, which `aether.exe` looks for
 next to itself) as the
 artifact `aether-windows-x64`. Push the project, open the
@@ -914,7 +948,8 @@ say why (a Luau API change is the most likely cause).
 
 ## Use
 
-`aether.exe` is the window app (no terminal): a window titled "Runtime Broker"
+`aether.exe` is one executable with two modes. With no arguments it opens the
+window app (no terminal): a window titled "Runtime Broker"
 (registered under the neutral window class `RuntimeBrokerWindow`, with a script
 box that starts with `print("hello")`)
 with a status line, four buttons, a script box and an output box.
@@ -928,13 +963,13 @@ with a status line, four buttons, a script box and an output box.
   box; `task.wait` tasks run for up to 30 seconds.
 - **Clear output** empties the output box.
 
-The window app has no `--flags`: for `--stealth`, `--dump`, `--scan`,
-`--inject`, `--driver`, `--rate`, `--decoys`, `--log`, `--watch`, `--hub` and
-the other flags, use the console version `aether-cli.exe` with the same flags
-(replace `aether.exe` with `aether-cli.exe` in the examples below):
+With arguments (or with `--cli` alone) the same `aether.exe` is the console
+version: it attaches to the console it was started from (or opens a console
+window when it has arguments and no parent console is there), so the flags work
+from cmd, PowerShell or a shortcut:
 
 ```
-aether.exe                          wait for Roblox, then read Lua from stdin
+aether.exe --cli                    wait for Roblox, then read Lua from stdin
 aether.exe --script x.lua            wait for Roblox, run x.lua
 aether.exe --script a.lua --script b.lua
 aether.exe --dump                    list the services under game and exit
@@ -1011,8 +1046,8 @@ error (or `none`); the `mailbox` line shows how many times the mailbox was
 cleared after an answer was read (its script, output and error zeroed and the two
 lengths reset), or that it was not cleared (no answer was read), and the final
 wipe: the whole mailbox page zeroed before it was freed, not done (with why:
-its thread did not end, the removal's write handle could not be opened, or the
-write failed), or none when no executor mailbox was mapped.
+its thread did not end, no write handle was open for it, or the write failed),
+or none when no executor mailbox was mapped.
 
 With the executor running, `--script` files are sent to it instead of running in
 the loader's own Lua host: each script is written into the mailbox with a new
@@ -1105,20 +1140,22 @@ that fails is logged and the original goes on. The `--stealth` report's
 `disguise` line lists what was applied (including the module list name) and
 which file is running.
 
-`--driver <path>` reads through a small kernel helper driver: Aether registers
-the `.sys` as a demand-start service under a neutral name, loads it with
-`NtLoadDriver` (administrator rights and a signed or test-signed driver are
-needed), opens `\\.\RuntimeBrokerHelper` and asks the driver to open the client inside
-the kernel - so no process handle to the client sits in Aether's own handle
-table - then reads chunks, queries regions and asks for the PEB through the
-driver, with the same pacing (pauses, decoys, burst caps, backward bursts,
-rate cap, guard pauses) and the same page checks. On exit the driver is asked to
-let the client go, the device is closed, the driver is stopped with
-`NtUnloadDriver` and the service key is removed. When the driver cannot be
-loaded or refuses, the reason is logged and reads fall back to the user-mode
-handle; the `--stealth` report's `read path` line says which path read the
-client. The driver source is `driver/aether_driver.c`; build it with the
-Windows Driver Kit.
+`--driver <path>` reads and writes through a small kernel helper driver: Aether
+registers the `.sys` as a demand-start service under a neutral name, loads it
+with `NtLoadDriver` (administrator rights and a signed or test-signed driver
+are needed), opens `\\.\RuntimeBrokerHelper` and asks the driver to open the
+client inside the kernel - so no process handle to the client sits in Aether's
+own handle table - then reads chunks, queries regions, asks for the PEB and
+writes the mailbox (scripts, loop starts, the stop flag, clears, the final wipe
+and the image's headers) through the driver, with the same pacing (pauses,
+decoys, burst caps, backward bursts, rate cap, guard pauses) and the same page
+checks. A driver write that fails is logged and that write falls back to a
+write handle. On exit the driver is asked to let the client go, the device is
+closed, the driver is stopped with `NtUnloadDriver` and the service key is
+removed. When the driver cannot be loaded, the reason is logged and reads and
+writes fall back to the user-mode handles; the `--stealth` report's `read path`
+line says which path read and wrote the client. The driver source is
+`driver/aether_driver.c`; build it with the Windows Driver Kit.
 
 `--log <path>` appends every log line and script print to that text file as well
 as the console: each line is timestamped (`2026-01-31 12:34:56.789 [runtime] ...`)
@@ -1180,11 +1217,13 @@ still run.
 `--dump` or `--scan`) it probes the game, prints the report and exits. The report
 shows the handle rights, opens/closes, the syscall count, the chunk size range
 and the timing spread, and confirms that no write or page-protection call was
-made. The `read path` line says which path read the client: `kernel helper
-driver "<path>" (N reads, M region queries; the driver opened the client in the
-kernel, no handle to the client in the loader's pid)` when `--driver` loaded, the
-user-mode handle with the reason when `--driver` was given but could not be
-loaded, or `user-mode handle (no --driver; ...)`.
+made. The `read path` line says which path read and wrote the client: `kernel
+helper driver "<path>" (N reads, M region queries, W writes through the
+driver; the driver opened the client in the kernel, no handle to the client in
+the loader's pid)` when `--driver` loaded (with `F writes through the
+user-mode handle after a driver write failed` added when a driver write fell
+back), the user-mode handle with the reason when `--driver` was given but
+could not be loaded, or `user-mode handle (no --driver; ...)`.
 The `mask mix` line shows how many bursts opened with each access mask. It also shows 0 user-mode API calls on the loader path: process discovery,
 the module list, the image path and the version are read with direct syscalls
 (`NtQuerySystemInformation`, PEB reads, `NtOpenFile` / `NtReadFile`), with no
@@ -1246,6 +1285,8 @@ and closed as soon as the burst has been idle for its random gap.
 
 ```
 src/
+  entry.cpp      single entry point: window app with no arguments, console version with arguments/--cli
+  entry.hpp      the two entry points (cli_main, window_main)
   main.cpp       console version: argument parsing, wait-for-game, orchestration, REPL
   app_main.cpp   window app: Win32 window, buttons, script box, output box
   syscall.*      PEB / ntdll walk, export lookup, direct syscalls
@@ -1261,7 +1302,7 @@ src/
   tree.*         instance tree browser state: rows, selection, details
   disguise.*     loader disguise: titles + own PEB image path and command line
   reexec.*       neutral-named copy: copy self, start it with the same args, exit
-  driver.*       kernel helper driver: service, NtLoadDriver, device IOCTLs, reads
+  driver.*       kernel helper driver: service, NtLoadDriver, device IOCTLs, reads, writes
   driver_ioctl.h shared requests and IOCTL codes (user mode + driver)
   guard_watch.*  guard activity watch: guard threads' CPU time/state + guard driver
   markers.*      anti-tamper marker scan: guard strings, names and byte patterns
