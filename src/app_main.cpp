@@ -119,8 +119,11 @@ bool ensure_attached(std::string& error) {
 
     aether::Offsets offsets{};
     std::string profile_version;
-    if (aether::load_profile(aether::kDefaultProfile, offsets, profile_version)) {
-        process->set_offsets_source("the profile (aether.offsets)");
+    std::wstring profile_path;
+    bool legacy_profile = false;
+    if (aether::load_default_profile(offsets, profile_version, profile_path, legacy_profile)) {
+        process->set_offsets_source("the profile (" + aether::wide_to_utf8(profile_path) +
+                                     (legacy_profile ? ", legacy aether.offsets" : "") + ")");
     } else {
         aether::Discovery discovery;
         aether::discover_offsets(*process, module.base, module.size, discovery);
@@ -132,7 +135,7 @@ bool ensure_attached(std::string& error) {
             process->set_offsets_source("the version table");
         } else {
             delete process;
-            error = "no offsets are known for this client (no aether.offsets and no signature "
+            error = "no offsets are known for this client (no runtime.offsets and no signature "
                     "matched). Click Discover offsets, then Save offsets.";
             return false;
         }
@@ -189,7 +192,7 @@ void do_discover() {
     g_version = version;
     if (g_found_offsets_ready) {
         set_status("Discover offsets: every signature matched. Click Save offsets to write "
-                   "aether.offsets.");
+                   "runtime.offsets.");
     } else {
         set_status("Discover offsets: matched " + std::to_string(discovery.matched) + " of " +
                    std::to_string(discovery.fields.size()) +
@@ -205,12 +208,12 @@ void do_save() {
         return;
     }
     if (!aether::save_profile(aether::kDefaultProfile, g_found_offsets, g_version)) {
-        set_status("Save offsets: could not write aether.offsets next to the app.");
+        set_status("Save offsets: could not write runtime.offsets next to the app.");
         g_busy = false;
         return;
     }
-    LOG_INFO("profile: saved the offsets (client version %s) to aether.offsets", g_version.c_str());
-    set_status("Save offsets: saved the offsets to aether.offsets.");
+    LOG_INFO("profile: saved the offsets (client version %s) to runtime.offsets", g_version.c_str());
+    set_status("Save offsets: saved the offsets to runtime.offsets.");
     g_busy = false;
 }
 

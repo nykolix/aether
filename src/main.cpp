@@ -30,6 +30,7 @@ struct Options {
     std::string offsets_override;
     std::string scan_pattern;
     std::wstring profile = aether::kDefaultProfile;
+    bool profile_given = false;  // --profile was given (no legacy fallback)
     std::wstring log_path;
     std::wstring hub_dir;
     std::string stealth_profile = "balanced";
@@ -67,7 +68,9 @@ void print_usage() {
         "                     order; a missing or unreadable folder is logged and skipped\n"
         "  --offsets <spec>   client offsets, e.g.\n"
         "                     name=0x48,parent=0x50,children=0x58,class=0x18,datamodel=0x2F1A4C0\n"
-        "  --profile <path>   offsets profile file (default aether.offsets); loaded before\n"
+        "  --profile <path>   offsets profile file (default runtime.offsets, with the\n"
+        "                     legacy aether.offsets still loaded when runtime.offsets\n"
+        "                     does not exist); loaded before\n"
         "                     the signature scan, --offsets overrides it\n"
         "  --scan <pattern>   find an AOB pattern in the client and print its hits\n"
         "  --discover         scan the module with the AOB offset signatures, print\n"
@@ -295,6 +298,7 @@ int wmain(int argc, wchar_t** argv) {
             options.save = true;
         } else if (arg == L"--profile") {
             options.profile = next();
+            options.profile_given = true;
         } else if (arg == L"--log") {
             options.log_path = next();
         } else if (arg == L"--hub") {
@@ -558,43 +562,61 @@ int wmain(int argc, wchar_t** argv) {
             return finish(2);
         }
         process.set_offsets_source("--offsets");
-    } else if (std::string profile_version; aether::load_profile(options.profile, offsets,
-                                                                 profile_version)) {
-        // The profile is tied to the client version it was saved for: a profile
-        // from another version still loads, with a warning and a note in the
-        // report.
-        const std::string path = aether::wide_to_utf8(options.profile);
-        if (!version.empty() && profile_version == version) {
-            process.set_offsets_source("the profile (" + path + ", client " + version +
-                                        " matched)");
-        } else if (profile_version.empty()) {
-            LOG_WARN("profile: %s has no client version; the offsets may be from another "
-                     "version (this client is %s)", path.c_str(), version.c_str());
-            process.set_offsets_source("the profile (" + path + ", no client version: did not "
-                                        "match " + version + ")");
-        } else {
-            LOG_WARN("profile: the offsets in %s were saved for client %s; this client is %s, "
-                     "continuing with the profile (--discover --save replaces it)",
-                     path.c_str(), profile_version.c_str(), version.c_str());
-            process.set_offsets_source("the profile (" + path + ", saved for " +
-                                        profile_version + ", client is " + version +
-                                        ": did not match)");
-        }
     } else {
-        aether::Discovery discovery;
-        const bool discovered =
-            aether::discover_offsets(process, module.base, module.size, discovery);
-        if (discovered && discovery.offsets.complete()) {
-            offsets = discovery.offsets;
-            process.set_offsets_source("signatures (" + std::to_string(discovery.matched) + "/" +
-                                        std::to_string(discovery.fields.size()) + " matched)");
-        } else if (aether::offsets_for_version(version, offsets)) {
-            process.set_offsets_source("the version table");
+        // With --profile that file is loaded; without it the default neutral
+        // profile (runtime.offsets) is loaded, and the legacy aether.offsets
+        // when runtime.offsets does not exist.
+        std::wstring profile_path = options.profile;
+        bool legacy_profile = false;
+        std::string profile_version;
+        const bool loaded =
+            options.profile_given
+                ? aether::load_profile(profile_path, offsets, profile_version)
+                : aether::load_default_profile(offsets, profile_version, profile_path,
+                                                legacy_profile);
+        if (loaded) {
+            // The profile is tied to the client version it was saved for: a
+            // profile from another version still loads, with a warning and a
+            // note in the report. A legacy aether.offsets that was loaded is
+            // noted as legacy.
+            const std::string path = aether::wide_to_utf8(profile_path);
+            const std::string legacy = legacy_profile ? ", legacy aether.offsets" : "";
+            if (!version.empty() && profile_version == version) {
+                process.set_offsets_source("the profile (" + path + ", client " + version +
+                                            " matched" + legacy + ")");
+            } else if (profile_version.empty()) {
+                LOG_WARN("profile: %s has no client version; the offsets may be from another "
+                         "version (this client is %s)", path.c_str(), version.c_str());
+                process.set_offsets_source("the profile (" + path + ", no client version: did not "
+                                            "match " + version + legacy + ")");
+            } else {
+                LOG_WARN("profile: the offsets in %s were saved for client %s; this client is %s, "
+                         "continuing with the profile (--discover --save replaces it)",
+                         path.c_str(), profile_version.c_str(), version.c_str());
+                process.set_offsets_source("the profile (" + path + ", saved for " +
+                                            profile_version + ", client is " + version +
+                                            ": did not match" + legacy + ")");
+            }
+            if (legacy_profile) {
+                LOG_WARN("profile: loaded the legacy aether.offsets; runtime.offsets does not "
+                         "exist (--discover --save writes runtime.offsets)");
+            }
         } else {
-            LOG_ERR("no offsets are known for client %s (no signature matched)", version.c_str());
-            LOG_INFO("pass --offsets name=0x..,parent=0x..,children=0x..,class=0x..,datamodel=0x..");
-            LOG_INFO("or run --discover to see which signatures matched, then --discover --save");
-            return finish(2);
+            aether::Discovery discovery;
+            const bool discovered =
+                aether::discover_offsets(process, module.base, module.size, discovery);
+            if (discovered && discovery.offsets.complete()) {
+                offsets = discovery.offsets;
+                process.set_offsets_source("signatures (" + std::to_string(discovery.matched) + "/" +
+                                            std::to_string(discovery.fields.size()) + " matched)");
+            } else if (aether::offsets_for_version(version, offsets)) {
+                process.set_offsets_source("the version table");
+            } else {
+                LOG_ERR("no offsets are known for client %s (no signature matched)", version.c_str());
+                LOG_INFO("pass --offsets name=0x..,parent=0x..,children=0x..,class=0x..,datamodel=0x..");
+                LOG_INFO("or run --discover to see which signatures matched, then --discover --save");
+                return finish(2);
+            }
         }
     }
 

@@ -189,7 +189,9 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `game` and `workspace`
   globals are set from the write API block Aether sends with each request.
 - `src/profile.cpp` - the offsets profile file (`--profile <path>`, default
-  `aether.offsets`): plain text with a `version=<client version>` line beside
+  `runtime.offsets`; the legacy `aether.offsets` is still loaded when
+  `runtime.offsets` does not exist, and the `--stealth` report's `offsets` line
+  notes it as legacy): plain text with a `version=<client version>` line beside
   the offsets, which are in the `--offsets` form
   (`name=0x...,parent=0x...,children=0x...,class=0x...,datamodel=0x...`, plus any
   known property keys `position`, `size`, `color`, `health`, `maxhealth`,
@@ -318,7 +320,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 
 1. **Offsets come from `--offsets`, the profile, the signatures, then the table.**
    `--offsets` wins; otherwise Aether reads the profile file (`--profile <path>`,
-   default `aether.offsets`, plain text in the `--offsets` form); otherwise it
+   default `runtime.offsets`, with the legacy `aether.offsets` still read when
+   `runtime.offsets` does not exist, plain text in the `--offsets` form); otherwise it
    scans the module with the AOB signatures in `src/roblox.cpp` (each matches an
    instruction that reads a field - the field offset is the displacement inside
    the match, and the DataModel global is the RVA a rip-relative displacement
@@ -532,7 +535,7 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     clicked and keeps that attachment until the window closes; it does not
     inject, run the dashboard or the tree browser, or use the `--flags` (use
     `aether-cli.exe` for those). It writes no log file unless a previous
-    `aether.offsets` exists, leaves the temp copies and the driver alone, and
+    `runtime.offsets` exists, leaves the temp copies and the driver alone, and
     the script it runs is bounded to 30 seconds of `task.wait` tasks. It is the
     same never-run-against-a-live-client code as the console version.
 27. **A forced injection is detectable by design.** `--inject-force` skips the
@@ -649,7 +652,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     telltale names are neutral now (the instance metatable is "Instance",
     the driver's device is `\\.\RuntimeBrokerHelper`, and up to nine
     `RuntimeBroker<N>.exe` copies are tried before the original file name is
-    used); the "aether" in longer literals (`aether.offsets`, `--help` text) is
+    used); the "aether" in longer literals (`aether.offsets`, the legacy
+    profile name, and `--help` text) is
     still not scrubbed, the neutral copies stay in the temp folder, and the
     handles and `NtProtectVirtualMemory` windows are still observable while a
     write is in progress.
@@ -732,6 +736,18 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     `NtSetInformationThread`) sit in the mapped image's private pages, which a
     string scan can still read. A thread name that could not be set is logged
     by the loader when it reads the mailbox and the run goes on.
+40. **A neutral profile name is only the file name.** `runtime.offsets` is the
+    default profile file the loader and the window app read and write, but the
+    legacy `aether.offsets` is still loaded when `runtime.offsets` does not
+    exist (and the loader still carries that literal), a legacy file stays on
+    disk until something deletes or replaces it, and the profile is still a
+    plain text file with the offsets in it. When `--profile <path>` is given
+    that file is loaded and no legacy fallback is tried; when both
+    `runtime.offsets` and `aether.offsets` exist, only `runtime.offsets` is
+    read. A `runtime.offsets` that exists but cannot be read or parsed is not
+    replaced by the legacy file (the run falls back to the signature scan, the
+    version table or `--offsets`), and a legacy file that was loaded is noted
+    as legacy in the report's `offsets` line and logs a warning.
 
 ## Build
 
@@ -761,7 +777,7 @@ with a status line, four buttons, a script box and an output box.
 
 - **Discover offsets** probes the client and runs the signature scan; what
   matched is listed in the output box.
-- **Save offsets** writes the offsets found by Discover to `aether.offsets` next
+- **Save offsets** writes the offsets found by Discover to `runtime.offsets` next
   to the app (with the client version).
 - **Run script** attaches read-only (or uses the saved profile, the signatures,
   then the version table), starts the Lua host and runs what is in the script
@@ -805,8 +821,11 @@ running script loop, `Esc` or Ctrl+C ends it.
 the RVA it matched (or `no match`) and the value it yielded, then the offsets
 found; without a complete match it prints what is missing and exits 0. With
 `--save` it writes a complete match to the profile file (`--profile <path>`,
-default `aether.offsets`) as plain text in the `--offsets` form, with a
+default `runtime.offsets`) as plain text in the `--offsets` form, with a
 `version=<client version>` line saying which client the offsets were found for.
+Without `--profile`, a run loads `runtime.offsets`, and the legacy
+`aether.offsets` when `runtime.offsets` does not exist (the report's `offsets`
+line notes it as legacy); `--profile` overrides both.
 A profile saved for another client version still loads, but a warning is logged
 and the report notes it; `--discover --save` on the new client replaces it.
 A normal run takes offsets from `--offsets` first, then the profile, then the
@@ -815,7 +834,8 @@ signature scan, then the per-version table, and the `--stealth` report's
 `the profile (<path>, client <version> matched)`,
 `the profile (<path>, saved for <other version>, client is <version>: did not
 match)`, `the profile (<path>, no client version: did not match <version>)`,
-`the version table`, or `--offsets`).
+`the version table`, or `--offsets`); a legacy `aether.offsets` that was loaded
+is noted as `legacy aether.offsets` on that line.
 
 `--inject` runs the pre-injection check first: an anti-tamper guard (a guard
 module name or a thread starting outside the modules), guard or no-access pages

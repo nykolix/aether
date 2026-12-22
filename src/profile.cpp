@@ -85,6 +85,29 @@ bool load_profile(const std::wstring& path, Offsets& out, std::string& version) 
     return parse_offsets(text, out);
 }
 
+bool load_default_profile(Offsets& out, std::string& version, std::wstring& path, bool& legacy) {
+    out = {};
+    version.clear();
+    path.clear();
+    legacy = false;
+    // runtime.offsets when it exists; the legacy aether.offsets only when
+    // runtime.offsets does not exist.
+    std::error_code error;
+    if (std::filesystem::exists(std::filesystem::path(kDefaultProfile), error) && !error) {
+        path = kDefaultProfile;
+        return load_profile(kDefaultProfile, out, version);
+    }
+    error.clear();
+    if (std::filesystem::exists(std::filesystem::path(kLegacyProfile), error) && !error) {
+        if (load_profile(kLegacyProfile, out, version)) {
+            legacy = true;
+            path = kLegacyProfile;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool save_profile(const std::wstring& path, const Offsets& offsets, std::string_view version) {
     if (path.empty() || !offsets.complete()) return false;
     std::ofstream stream(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
