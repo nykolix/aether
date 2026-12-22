@@ -392,11 +392,14 @@ std::uintptr_t exec_image_entry(const std::vector<std::uint8_t>& image, std::uin
 
 bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std::uint8_t>& image,
                     std::uintptr_t& base, std::uintptr_t& image_size, std::uintptr_t& mailbox,
-                    ExecResult& out, std::string& error) {
+                    HANDLE& section, ExecResult& out, std::string& error) {
     base = 0;
     image_size = 0;
     mailbox = 0;
+    section = nullptr;
+    const std::string image_path = out.image_path;
     out = {};
+    out.image_path = image_path;
     error.clear();
 
     ParsedImage parsed;
@@ -406,15 +409,57 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
     }
     out.image_bytes = parsed.size_of_image;
 
-    // Allocate the image's memory (PAGE_READWRITE while it is written).
+    // Map the image's memory: as a pagefile-backed section view when the
+    // kernel allows it (the pages then report MEM_MAPPED, not MEM_PRIVATE, to
+    // a region scan), else as a private allocation; PAGE_READWRITE while it
+    // is written.
     std::uintptr_t remote = 0;
-    if (sys::allocate_memory(handle, &remote, parsed.size_of_image, PAGE_READWRITE) < 0 ||
-        remote == 0) {
-        error = "NtAllocateVirtualMemory failed for the executor image";
-        return false;
+    HANDLE section_handle = nullptr;
+    bool section_mapped = false;
+    {
+        HANDLE created = nullptr;
+        std::uintptr_t view_base = 0;
+        std::size_t view_size = parsed.size_of_image;
+        if (sys::create_section(&created, parsed.size_of_image, PAGE_EXECUTE_READWRITE) >= 0 &&
+            created != nullptr) {
+            if (sys::map_view(handle, created, &view_base, &view_size, PAGE_READWRITE) >= 0 &&
+                view_base != 0) {
+                section_handle = created;
+                remote = view_base;
+                section_mapped = true;
+            } else {
+                sys::close(created);
+            }
+        }
     }
+    if (!section_mapped) {
+        if (sys::allocate_memory(handle, &remote, parsed.size_of_image, PAGE_READWRITE) < 0 ||
+            remote == 0) {
+            error = "NtAllocateVirtualMemory failed for the executor image";
+            return false;
+        }
+        LOG_WARN("executor: the image could not be mapped as a section view; it is a private "
+                 "allocation (MEM_PRIVATE) instead");
+    }
+    out.section_view = section_mapped;
     base = remote;
     image_size = parsed.size_of_image;
+
+    // Frees the image's mapping again: the section view is unmapped and its
+    // handle closed, or the private allocation is freed.
+    auto release_image = [&]() {
+        if (base != 0) {
+            if (section_mapped) {
+                sys::unmap_view(handle, base);
+            } else {
+                sys::free_memory(handle, base, static_cast<std::size_t>(image_size));
+            }
+        }
+        if (section_handle != nullptr) sys::close(section_handle);
+        section_handle = nullptr;
+        base = 0;
+        image_size = 0;
+    };
 
     // Write the headers, then every section at its virtual address.
     const std::size_t head = (std::min)(static_cast<std::size_t>(parsed.nt->OptionalHeader.SizeOfHeaders),
@@ -423,22 +468,22 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
     if (head > 0 &&
         (sys::write_memory(handle, remote, image.data(), head, &written) < 0 || written != head)) {
         error = "NtWriteVirtualMemory failed for the executor headers";
-        free_remote(handle, base, image_size);
+        release_image();
         return false;
     }
     out.head_bytes = head;
 
     for (std::size_t i = 0; i < parsed.nt->FileHeader.NumberOfSections; ++i) {
-        const IMAGE_SECTION_HEADER& section = parsed.sections[i];
-        const std::size_t raw_size = section.SizeOfRawData;
-        const std::size_t raw_offset = section.PointerToRawData;
+        const IMAGE_SECTION_HEADER& section_header = parsed.sections[i];
+        const std::size_t raw_size = section_header.SizeOfRawData;
+        const std::size_t raw_offset = section_header.PointerToRawData;
         if (raw_size == 0 || raw_offset >= image.size()) continue;
         const std::size_t take = (std::min)(raw_size, image.size() - raw_offset);
-        if (sys::write_memory(handle, remote + section.VirtualAddress, image.data() + raw_offset,
-                              take, &written) < 0 ||
+        if (sys::write_memory(handle, remote + section_header.VirtualAddress,
+                              image.data() + raw_offset, take, &written) < 0 ||
             written != take) {
             error = "NtWriteVirtualMemory failed for a section";
-            free_remote(handle, base, image_size);
+            release_image();
             return false;
         }
         ++out.sections;
@@ -449,26 +494,26 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
     const std::uintptr_t delta = remote - parsed.preferred_base;
     if (!apply_relocations(process, handle, parsed, image, remote, delta, out, error) ||
         !resolve_imports(process, handle, parsed, image, remote, out, error)) {
-        free_remote(handle, base, image_size);
+        release_image();
         return false;
     }
 
     // Set every section's permissions (code execute-read, data read-write).
     for (std::size_t i = 0; i < parsed.nt->FileHeader.NumberOfSections; ++i) {
-        const IMAGE_SECTION_HEADER& section = parsed.sections[i];
-        if (section.Misc.VirtualSize == 0) continue;
-        std::uintptr_t section_base = remote + section.VirtualAddress;
-        std::size_t section_size = section.Misc.VirtualSize;
-        const std::uint32_t protection = section_protection(section.Characteristics);
+        const IMAGE_SECTION_HEADER& section_header = parsed.sections[i];
+        if (section_header.Misc.VirtualSize == 0) continue;
+        std::uintptr_t section_base = remote + section_header.VirtualAddress;
+        std::size_t section_size = section_header.Misc.VirtualSize;
+        const std::uint32_t protection = section_protection(section_header.Characteristics);
         if (sys::protect_virtual_memory(handle, &section_base, &section_size, protection) < 0) {
             error = "NtProtectVirtualMemory failed for a section";
-            free_remote(handle, base, image_size);
+            release_image();
             return false;
         }
         // The executable pages a region scan sees (code execute-read).
         if (protection == PAGE_EXECUTE_READ) {
             out.executable_pages +=
-                (static_cast<std::size_t>(section.Misc.VirtualSize) + 0xFFF) / 0x1000;
+                (static_cast<std::size_t>(section_header.Misc.VirtualSize) + 0xFFF) / 0x1000;
         }
     }
 
@@ -477,7 +522,7 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
     std::uintptr_t box = 0;
     if (sys::allocate_memory(handle, &box, kMailboxPageSize, PAGE_READWRITE) < 0 || box == 0) {
         error = "NtAllocateVirtualMemory failed for the executor mailbox";
-        free_remote(handle, base, image_size);
+        release_image();
         return false;
     }
     ExecHeader header{};
@@ -487,10 +532,11 @@ bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std
         error = "NtWriteVirtualMemory failed for the executor mailbox";
         std::uintptr_t box_size = kMailboxPageSize;
         free_remote(handle, box, box_size);
-        free_remote(handle, base, image_size);
+        release_image();
         return false;
     }
     mailbox = box;
+    section = section_mapped ? section_handle : nullptr;
     return true;
 }
 

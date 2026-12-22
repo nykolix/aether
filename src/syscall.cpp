@@ -448,6 +448,51 @@ NtStatus free_memory(HANDLE process, std::uintptr_t base, std::size_t size) {
                 reinterpret_cast<std::uintptr_t>(&region_size), MEM_RELEASE);
 }
 
+NtStatus create_section(HANDLE* section, std::size_t size, std::uint32_t protection) {
+    static const std::uint32_t ssn = ssn_of("NtCreateSection");
+    if (!ssn || !section || size == 0) return -1;
+    std::uintptr_t handle = 0;
+    std::int64_t maximum = static_cast<std::int64_t>(size);
+    // NtCreateSection(SectionHandle, DesiredAccess, ObjectAttributes,
+    //                 MaximumSize, SectionPageProtection, AllocationAttributes,
+    //                 FileHandle)
+    const auto status =
+        call(ssn, reinterpret_cast<std::uintptr_t>(&handle),
+             0x000F0001u /* SECTION_ALL_ACCESS */, 0,
+             reinterpret_cast<std::uintptr_t>(&maximum), protection,
+             0x08000000u /* SEC_COMMIT, pagefile-backed */, 0);
+    if (status >= 0) *section = reinterpret_cast<HANDLE>(handle);
+    return status;
+}
+
+NtStatus map_view(HANDLE process, HANDLE section, std::uintptr_t* base, std::size_t* size,
+                  std::uint32_t protection) {
+    static const std::uint32_t ssn = ssn_of("NtMapViewOfSection");
+    if (!ssn || !process || !section || !base || !size || *size == 0) return -1;
+    std::uintptr_t view_base = *base;  // 0: the kernel picks the address
+    std::size_t view_size = *size;
+    // NtMapViewOfSection(SectionHandle, ProcessHandle, BaseAddress, ZeroBits,
+    //                    CommitSize, SectionOffset, ViewSize,
+    //                    InheritDisposition, AllocationType, Win32Protect)
+    const auto status =
+        call(ssn, reinterpret_cast<std::uintptr_t>(section),
+             reinterpret_cast<std::uintptr_t>(process), reinterpret_cast<std::uintptr_t>(&view_base),
+             0, 0, 0, reinterpret_cast<std::uintptr_t>(&view_size), 2 /* ViewUnmap */, 0,
+             protection);
+    if (status >= 0) {
+        *base = view_base;
+        *size = view_size;
+    }
+    return status;
+}
+
+NtStatus unmap_view(HANDLE process, std::uintptr_t base) {
+    static const std::uint32_t ssn = ssn_of("NtUnmapViewOfSection");
+    if (!ssn || !process || base == 0) return -1;
+    // NtUnmapViewOfSection(ProcessHandle, BaseAddress)
+    return call(ssn, reinterpret_cast<std::uintptr_t>(process), base);
+}
+
 std::uint32_t syscall_number_of(const char* name) {
     return name ? ssn_of(name) : 0;
 }

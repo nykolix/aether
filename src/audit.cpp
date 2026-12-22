@@ -50,25 +50,24 @@ std::string audit_handles(const HandleCheck& check) {
     return text;
 }
 
-// The mapped executor image: its private executable pages and its PE header.
+// The mapped executor image: its executable pages and its PE header.
 std::string audit_image(const AuditFacts& facts) {
     if (facts.image_base == 0 || facts.image_size == 0) {
-        return "clear (no executor image was mapped: no private executable pages and no PE "
-               "header)";
+        return "clear (no executor image was mapped: no executable pages and no PE header)";
     }
     const std::string name = facts.image_path.empty() ? "unknown" : facts.image_path;
     char text[768];
     if (facts.headers_zeroed) {
         std::snprintf(text, sizeof(text),
-                      "visible (\"%s\" at 0x%llX, 0x%llX bytes: %zu private executable "
-                      "page(s), the PE header (first page) zeroed after the thread started)",
+                      "visible (\"%s\" at 0x%llX, 0x%llX bytes: %zu executable page(s), the PE "
+                      "header (first page) zeroed after the thread started)",
                       name.c_str(), static_cast<unsigned long long>(facts.image_base),
                       static_cast<unsigned long long>(facts.image_size),
                       facts.executable_pages);
     } else {
         std::snprintf(text, sizeof(text),
-                      "visible (\"%s\" at 0x%llX, 0x%llX bytes: %zu private executable "
-                      "page(s), the PE header present (not zeroed%s%s))",
+                      "visible (\"%s\" at 0x%llX, 0x%llX bytes: %zu executable page(s), the PE "
+                      "header present (not zeroed%s%s))",
                       name.c_str(), static_cast<unsigned long long>(facts.image_base),
                       static_cast<unsigned long long>(facts.image_size),
                       facts.executable_pages,

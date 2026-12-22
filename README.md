@@ -19,7 +19,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `NtOpenProcess`, `NtReadVirtualMemory`, `NtQueryInformationProcess`,
   `NtQueryVirtualMemory`, `NtQuerySystemInformation`, `NtOpenFile`, `NtReadFile`,
   `NtAllocateVirtualMemory`, `NtWriteVirtualMemory`, `NtCreateThreadEx`,
-  `NtWaitForSingleObject`, `NtFreeVirtualMemory`, `NtTerminateThread` (by number,
+  `NtWaitForSingleObject`, `NtFreeVirtualMemory`, `NtCreateSection`,
+  `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtTerminateThread` (by number,
   from inside the payload) and `NtClose`. The stub page is not kept for the whole
   run: after a random 200-2000 system calls a fresh RWX page is allocated at a
   new address, the stubs are written there, and the old page is freed; the
@@ -79,10 +80,15 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   (`NtQuerySystemInformation(SystemModuleInformation)`); a check that cannot run
   counts as "detectable" too. With `--inject`, injection only happens when the
   check finds nothing (`--inject-force` injects anyway): Aether maps the
-  executor image (below) into the client with `NtAllocateVirtualMemory`,
-  `NtWriteVirtualMemory` and `NtProtectVirtualMemory`, writes a 16-byte jump
+  executor image (below) into the client as a pagefile-backed section view
+  (`NtCreateSection` + `NtMapViewOfSection`, so its pages report `MEM_MAPPED`
+  instead of `MEM_PRIVATE`; when that fails it falls back to
+  `NtAllocateVirtualMemory`, logs the fallback, and the pages are then private),
+  writes the headers and sections with `NtWriteVirtualMemory`, sets each
+  section's permissions with `NtProtectVirtualMemory`, writes a 16-byte jump
   stub (`mov rax, entry; jmp rax`) into a code cave in the client's own module
-  and starts the remote thread with `NtCreateThreadEx` at that stub
+  picked at random among up to 64 candidates and starts the remote thread with
+  `NtCreateThreadEx` at that stub
   (`rcx` = the mailbox), so the thread's start address is inside the client
   module instead of the payload entry outside every module (without a cave it
   starts at the entry). The handle is opened only for the injection, with
@@ -108,10 +114,12 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   overwrites the mapped image's DOS and NT headers
   (its first page) with zeros through the driver when it holds the client,
   else through a write handle opened for that write and closed right after, so
-  a region scan sees private executable pages without an
+  a region scan sees executable pages without an
   MZ/PE header (a zeroing that fails is logged and the run goes on), and
   removes it before the loader exits
-  (`NtFreeVirtualMemory` after the executor's thread has ended, and the original
+  (`NtUnmapViewOfSection` and the section handle closed for a section view,
+  `NtFreeVirtualMemory` for a private allocation, after the executor's thread
+  has ended, and the original
   bytes put back at the stub and at every patched check site; the final wipe
   goes through the driver when it holds the client, else through the removal's
   write handle, and the freed pages use a write handle opened for the removal
@@ -151,7 +159,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   when the report was printed.
 - `src/payload.cpp` - the executor image and its manual mapping: reads
   `aether-exec.dll` next to `aether.exe` (a self-contained PE: the Luau VM plus
-  the bootstrap entry), allocates `SizeOfImage` with `NtAllocateVirtualMemory`,
+  the bootstrap entry), maps `SizeOfImage` as a pagefile-backed section view
+  (`NtCreateSection` with `SEC_COMMIT` and `PAGE_EXECUTE_READWRITE`, then
+  `NtMapViewOfSection` with `PAGE_READWRITE`), so a region query reports
+  `MEM_MAPPED` instead of `MEM_PRIVATE` (when that fails it falls back to
+  `NtAllocateVirtualMemory`, logs the fallback and the pages are private), then
   writes the headers and every section at its virtual address, fixes the base
   relocations (`IMAGE_REL_BASED_DIR64`), resolves the imports against the
   client's loaded modules (reading their export tables through the read session,
@@ -676,11 +688,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     starts at a 16-byte jump stub written into a code cave (16-byte aligned
     00 or CC padding) in the client's own module, so the start address is
     inside that module; the cave is found by scanning the module's executable
-    regions and the stub's bytes and page protection are put back when the
+    regions (every candidate is collected up to 64 and one is picked at
+    random, so the patched address is not always the same), and the stub's
+    bytes and page protection are put back when the
     executor is removed, but the cave itself stays Aether's write in the
     client's module (it is not patched into any integrity check), and when no
     cave is found the thread starts at the image's own entry point outside
-    every module. The image's pages are private memory a region scan can see,
+    every module. The image's pages are mapped as a pagefile-backed section
+    view (`MEM_MAPPED` to a region query) when the kernel allows it, or as a
+    private allocation (`MEM_PRIVATE`, logged) when that fails; either way
+    they are memory a region scan can see, not in the client's module list,
     and the guard's integrity checks are patched only at the sites its
     placeholder patterns find: a page check or code-patch check the patterns
     miss (or none found at all) is reported as found-and-patched or as no
@@ -841,9 +858,10 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     (its DOS and NT headers) is overwritten with zeros through the kernel
     helper driver when it holds the client, else through a write handle
     opened for that write and closed right after, so a region scan of the
-    private memory sees no MZ/PE header; the pages are still private memory
-    (not in the client's module list) and their protections are unchanged, and
-    a scan taken before the thread started still saw the header. A zeroing that
+    mapped image sees no MZ/PE header; the pages are still mapped memory
+    (a section view, or a private allocation when the section mapping fell
+    back; not in the client's module list) and their protections are unchanged,
+    and a scan taken before the thread started still saw the header. A zeroing that
     fails (a handle or a write error) is logged, the headers stay, and the
     run goes on; the report's `mapped image` line then says the headers were
     not zeroed. Zeroing the whole first page assumes the image's first section
@@ -1254,7 +1272,7 @@ known detection point - `open handles`, `mapped image`, `check sites`,
 `telltale strings`, `executor thread`, `temp copy`, `profile file` and `driver` -
 each starting with `clear`, `visible` or `unknown (...)` and saying what was
 observed (the handle rights and whether it is open between bursts; the image's
-address, size, private executable pages and whether its PE header is present or
+address, size, executable pages and whether its PE header is present or
 zeroed; the check sites found, patched, holding the bypass and re-applied, and
 the page protection changes; the telltale string hits in the image, file and
 heap; the thread's start address inside or outside the client's module and its

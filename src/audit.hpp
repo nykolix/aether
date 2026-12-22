@@ -15,7 +15,7 @@ struct AuditFacts {
     std::string image_path;
     std::uintptr_t image_base = 0;
     std::uintptr_t image_size = 0;
-    std::size_t executable_pages = 0;   // private executable pages the code sections got
+    std::size_t executable_pages = 0;   // executable pages the code sections got
     bool headers_zeroed = false;        // the PE header (first page) was zeroed
     std::string headers_zero_error;     // why it was not zeroed
     // The executor's thread (thread_start 0: no thread was started).
@@ -38,7 +38,7 @@ struct AuditFacts {
 
 // Prints the --audit checklist to the console and, when a report file is open,
 // to it as well: one line per known detection point with what was observed
-// (open handles to the client, the mapped image's private executable pages and
+// (open handles to the client, the mapped image's executable pages and
 // its PE header, the patched check sites and page protection changes, telltale
 // strings in the loader's image, file and heap, the executor thread's start
 // address and name, the temp copy, the profile file on disk, and the driver's

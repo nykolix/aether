@@ -249,18 +249,31 @@ bool executable_region(const Region& region) {
            protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY;
 }
 
-// Finds `need` padding bytes (all 00 or all CC) at a 16-byte aligned address
-// inside the module's executable regions. `original` gets the bytes it covers.
+// A padding cave found in the client's module: its address and the bytes it
+// covers.
+struct CaveCandidate {
+    std::uintptr_t address = 0;
+    std::vector<std::uint8_t> original;
+};
+
+// Finds a random run of `need` padding bytes (all 00 or all CC) at a 16-byte
+// aligned address inside the module's executable regions. Every candidate (up
+// to 64) is collected and one is picked at random, so the bytes Aether writes
+// into the client's module are not always at the same address; `original` gets
+// the bytes the picked cave covers.
 bool find_code_cave(const Process& process, std::uintptr_t module_base, std::size_t module_size,
                     std::size_t need, std::uintptr_t& out, std::vector<std::uint8_t>& original) {
     out = 0;
     original.clear();
+    constexpr std::size_t kCandidates = 64;
     constexpr std::size_t kChunk = 64u * 1024u;
     std::vector<std::uint8_t> buffer(kChunk);
+    std::vector<CaveCandidate> candidates;
     const std::uintptr_t end = module_base + module_size;
     std::uintptr_t address = module_base;
     std::size_t scanned = 0;
-    while (address + need <= end && scanned < kCaveScanBytes) {
+    while (address + need <= end && scanned < kCaveScanBytes &&
+           candidates.size() < kCandidates) {
         Region region;
         if (!process.region(address, region)) {
             address += 0x1000;  // the region query failed: step a page
@@ -273,13 +286,14 @@ bool find_code_cave(const Process& process, std::uintptr_t module_base, std::siz
         }
         const std::uintptr_t region_end = (std::min)(region.base + region.size, end);
         std::uintptr_t cursor = address;
-        while (cursor + need <= region_end && scanned < kCaveScanBytes) {
+        while (cursor + need <= region_end && scanned < kCaveScanBytes &&
+               candidates.size() < kCandidates) {
             const std::size_t want = static_cast<std::size_t>(
                 (std::min)(static_cast<std::uintptr_t>(kChunk), region_end - cursor));
             if (want < need) break;
             if (!process.read(cursor, buffer.data(), want)) break;
             scanned += want;
-            for (std::size_t i = 0; i + need <= want; ++i) {
+            for (std::size_t i = 0; i + need <= want && candidates.size() < kCandidates; ++i) {
                 const std::uintptr_t at = cursor + i;
                 if ((at & 0x0F) != 0) continue;  // a 16-byte aligned start
                 const std::uint8_t fill = buffer[i];
@@ -292,15 +306,21 @@ bool find_code_cave(const Process& process, std::uintptr_t module_base, std::siz
                     }
                 }
                 if (!padding) continue;
-                out = at;
-                original.assign(buffer.data() + i, buffer.data() + i + need);
-                return true;
+                CaveCandidate candidate;
+                candidate.address = at;
+                candidate.original.assign(buffer.data() + i, buffer.data() + i + need);
+                candidates.push_back(std::move(candidate));
             }
             cursor += want;
         }
         address = region.base + region.size;
     }
-    return false;
+    if (candidates.empty()) return false;
+    const std::size_t index = static_cast<std::size_t>(
+        stealth::random_between(0, static_cast<std::uint32_t>(candidates.size())));
+    out = candidates[index].address;
+    original = std::move(candidates[index].original);
+    return true;
 }
 
 // The start stub placed in the client's module.
@@ -660,16 +680,39 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     std::uintptr_t remote = 0;
     std::uintptr_t image_size = 0;
     std::uintptr_t mailbox = 0;
-    if (!map_exec_image(process, handle, image, remote, image_size, mailbox, result, error)) {
+    HANDLE section = nullptr;
+    if (!map_exec_image(process, handle, image, remote, image_size, mailbox, section, result,
+                         error)) {
         sys::close(handle);
         return false;
     }
+    if (result.section_view) {
+        LOG_INFO("executor: image mapped at 0x%llX as a section view (MEM_MAPPED)",
+                 static_cast<unsigned long long>(remote));
+    } else {
+        LOG_WARN("executor: image mapped at 0x%llX as a private allocation (MEM_PRIVATE)",
+                 static_cast<unsigned long long>(remote));
+    }
+
+    // Frees the image's mapping again after a failure: a section view is
+    // unmapped and its handle closed, a private allocation is freed.
+    auto release_image = [&]() {
+        if (section != nullptr) {
+            sys::unmap_view(handle, remote);
+            sys::close(section);
+            section = nullptr;
+        } else if (remote != 0 && image_size != 0) {
+            sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
+        }
+        remote = 0;
+        image_size = 0;
+    };
 
     const std::uintptr_t entry = exec_image_entry(image, remote);
     if (entry == 0) {
         error = "the executor image has no entry point";
         sys::free_memory(handle, mailbox, kMailboxPageSize);
-        sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
+        release_image();
         sys::close(handle);
         return false;
     }
@@ -724,7 +767,7 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
         restore_integrity_sites(handle, integrity);
         if (stub_placed) remove_module_stub(handle, stub.address, stub.original, stub.protect);
         sys::free_memory(handle, mailbox, kMailboxPageSize);
-        sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
+        release_image();
         sys::close(handle);
         return false;
     }
@@ -741,6 +784,7 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     thread_ = thread;
     remote_ = remote;
     image_size_ = image_size;
+    section_ = section;
     mailbox_ = mailbox;
     ready_ = false;
     start_ = start;
@@ -1085,6 +1129,7 @@ void InjectedPayload::remove() {
         mailbox_wiped_ = false;
         mailbox_wipe_detail_.clear();
         loops_.clear();
+        section_ = nullptr;
         process_ = nullptr;
         pid_ = 0;
         return;
@@ -1106,6 +1151,10 @@ void InjectedPayload::remove() {
         if (thread_ != nullptr) {
             sys::close(thread_);
             thread_ = nullptr;
+        }
+        if (section_ != nullptr) {
+            sys::close(section_);
+            section_ = nullptr;
         }
     } else {
         bool ended = true;
@@ -1148,7 +1197,17 @@ void InjectedPayload::remove() {
                 if (handle_ != nullptr) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
             }
             if (remote_ != 0 && image_size_ != 0 && handle_ != nullptr) {
-                sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
+                if (section_ != nullptr) {
+                    // The image was mapped as a section view: unmap it (the
+                    // section handle is closed below).
+                    if (sys::unmap_view(handle_, remote_) < 0) {
+                        LOG_WARN("executor: NtUnmapViewOfSection failed; the section view at "
+                                 "0x%llX was left mapped",
+                                 static_cast<unsigned long long>(remote_));
+                    }
+                } else {
+                    sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
+                }
             }
         } else {
             LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX, its start "
@@ -1158,11 +1217,16 @@ void InjectedPayload::remove() {
             mailbox_wipe_detail_ =
                 "its thread did not end, so the mailbox page was left in place";
         }
+        if (section_ != nullptr) {
+            sys::close(section_);
+            section_ = nullptr;
+        }
         close_write();
     }
     mailbox_ = 0;
     remote_ = 0;
     image_size_ = 0;
+    section_ = nullptr;
     ready_ = false;
     start_ = 0;
     entry_ = 0;
@@ -1216,16 +1280,16 @@ std::string mapped_image_summary(std::string_view path, std::uintptr_t base,
     char text[768];
     if (headers_zeroed) {
         std::snprintf(text, sizeof(text),
-                      "\"%s\" at 0x%llX (0x%llX bytes, private memory): the PE headers "
-                      "(its first page) were zeroed after the thread started",
+                      "\"%s\" at 0x%llX (0x%llX bytes, mapped into the client, not in its module "
+                      "list): the PE headers (its first page) were zeroed after the thread started",
                       name.empty() ? "unknown" : name.c_str(),
                       static_cast<unsigned long long>(base),
                       static_cast<unsigned long long>(size));
     } else {
         const std::string why(headers_error);
         std::snprintf(text, sizeof(text),
-                      "\"%s\" at 0x%llX (0x%llX bytes, private memory): the PE headers "
-                      "were not zeroed (%s)",
+                      "\"%s\" at 0x%llX (0x%llX bytes, mapped into the client, not in its module "
+                      "list): the PE headers were not zeroed (%s)",
                       name.empty() ? "unknown" : name.c_str(),
                       static_cast<unsigned long long>(base),
                       static_cast<unsigned long long>(size),

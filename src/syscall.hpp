@@ -71,6 +71,17 @@ NtStatus create_thread(HANDLE process, std::uintptr_t start, std::uintptr_t argu
 NtStatus wait(HANDLE object, std::uint32_t milliseconds = 0);
 NtStatus free_memory(HANDLE process, std::uintptr_t base, std::size_t size);
 
+// A section-backed view instead of a private allocation: the pages then report
+// MEM_MAPPED to a region query, not MEM_PRIVATE. NtCreateSection makes an
+// unnamed pagefile-backed section (SEC_COMMIT, PAGE_EXECUTE_READWRITE) of `size`
+// bytes; NtMapViewOfSection maps it into `process` at a kernel-chosen address
+// (ViewUnmap, PAGE_READWRITE while it is written); NtUnmapViewOfSection removes
+// the view. Close the section handle with close() once the view is unmapped.
+NtStatus create_section(HANDLE* section, std::size_t size, std::uint32_t protection);
+NtStatus map_view(HANDLE process, HANDLE section, std::uintptr_t* base, std::size_t* size,
+                  std::uint32_t protection);
+NtStatus unmap_view(HANDLE process, std::uintptr_t base);
+
 // System call number of a named ntdll function (0 when it is not found).
 std::uint32_t syscall_number_of(const char* name);
 

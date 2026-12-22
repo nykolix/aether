@@ -35,22 +35,27 @@ void check_injection(const Process& process, InjectCheck& out);
 
 // The in-client executor once the gate is clear (or forced): the executor image
 // (aether-exec.dll: the Luau VM plus the small bootstrap entry) is manual-mapped
-// into the client with NtAllocateVirtualMemory, its headers and sections
-// written, relocations fixed, imports resolved against the client's modules and
-// section permissions set with NtProtectVirtualMemory, then started in a remote
-// thread with NtCreateThreadEx with the mailbox as the argument. The thread
+// into the client, its headers and sections written, relocations fixed, imports
+// resolved against the client's modules and section permissions set with
+// NtProtectVirtualMemory, then started in a remote thread with NtCreateThreadEx
+// with the mailbox as the argument. The image's pages are mapped as a
+// pagefile-backed section view (NtCreateSection + NtMapViewOfSection, so a
+// region query reports MEM_MAPPED, not MEM_PRIVATE); when that fails it falls
+// back to NtAllocateVirtualMemory (private pages) and logs why. The thread
 // starts at a small jump stub inside the client's own module (a few executable
-// bytes written into a code cave: `mov rax, entry; jmp rax`), so its start
-// address is inside the client module and not at the payload entry outside
-// every module; when no stub can be placed the thread starts at the entry. It
-// waits until the mailbox says the Luau state started and the built-in test
-// script ran, then overwrites the mapped image's DOS and NT headers (its first
-// page) with zeros right after, so a region scan sees private executable pages
-// without an MZ/PE header (the image's code and data keep working; the headers
-// are not read after startup), and removes the stub and the image before the
-// loader exits. The executor's thread names itself a neutral Windows-looking
-// name (NtSetInformationThread, ThreadNameInformation) and the name it set is
-// read back for the report; a name it could not set is logged here and ignored.
+// bytes written into a code cave: `mov rax, entry; jmp rax`, the cave picked at
+// random among up to 64 candidates), so its start address is inside the client
+// module and not at the payload entry outside every module; when no stub can be
+// placed the thread starts at the entry. It waits until the mailbox says the
+// Luau state started and the built-in test script ran, then overwrites the
+// mapped image's DOS and NT headers (its first page) with zeros right after, so
+// a region scan sees executable pages without an MZ/PE header (the image's code
+// and data keep working; the headers are not read after startup), and removes
+// the stub and the image (unmapping the view and closing its section handle)
+// before the loader exits. The executor's thread names itself a neutral
+// Windows-looking name (NtSetInformationThread, ThreadNameInformation) and the
+// name it set is read back for the report; a name it could not set is logged
+// here and ignored.
 // After the stub is placed, the anti-tamper's integrity check sites in the
 // client's module are found and patched (below) so the checks do not flag the
 // mapped image's pages, the stub and the patched bytes.
@@ -227,6 +232,7 @@ private:
     HANDLE thread_ = nullptr;
     std::uintptr_t remote_ = 0;
     std::uintptr_t image_size_ = 0;
+    HANDLE section_ = nullptr;  // the image's section handle when it is a section view
     std::uintptr_t mailbox_ = 0;
     bool ready_ = false;
     std::uintptr_t start_ = 0;  // where the executor's thread started

@@ -124,7 +124,8 @@ struct ExecResult {
     std::uint32_t calls = 0;      // client method calls the executor's thread made
     std::uint32_t loop_writes = 0;  // writes one loop made (read_exec_slot)
     std::string thread_name;      // the name the executor set for its thread (empty: not set)
-    std::size_t executable_pages = 0;  // private executable pages the code sections got
+    std::size_t executable_pages = 0;  // executable pages the code sections got
+    bool section_view = false;    // mapped as a section view (MEM_MAPPED), not private memory
 };
 
 // Reads the executor image: aether-exec.dll next to aether.exe, a
@@ -139,19 +140,24 @@ std::uintptr_t exec_image_entry(const std::vector<std::uint8_t>& image, std::uin
 
 // Manual-maps `image` into the client through `handle` (opened with
 // PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_CREATE_THREAD):
-//  - NtAllocateVirtualMemory for SizeOfImage (PAGE_READWRITE), then write the
-//    headers and every section at its virtual address;
+//  - map the image's pages as a pagefile-backed section view (NtCreateSection
+//    SEC_COMMIT + NtMapViewOfSection, PAGE_READWRITE while it is written), so
+//    a region query reports MEM_MAPPED instead of MEM_PRIVATE; when that fails
+//    it falls back to NtAllocateVirtualMemory (private pages) and logs why;
+//    then write the headers and every section at its virtual address;
 //  - fix the base relocations (IMAGE_REL_BASED_DIR64) for the actual base;
 //  - resolve the imports against the client's loaded modules (read through
 //    `process`) and write the import address table;
 //  - NtProtectVirtualMemory for each section (code execute-read, data
 //    read-write, the rest read);
 //  - allocate the mailbox page (PAGE_READWRITE) and fill its magic.
-// Nothing is added to the client's module list. On failure everything mapped
-// is freed again and `error` says why.
+// `section` gets the section handle when the image is a section view (nullptr
+// for a private allocation): unmap the view with NtUnmapViewOfSection and close
+// the handle when the executor is removed. Nothing is added to the client's
+// module list. On failure everything mapped is freed again and `error` says why.
 bool map_exec_image(const Process& process, HANDLE handle, const std::vector<std::uint8_t>& image,
                     std::uintptr_t& base, std::uintptr_t& image_size, std::uintptr_t& mailbox,
-                    ExecResult& out, std::string& error);
+                    HANDLE& section, ExecResult& out, std::string& error);
 
 // Reads the mailbox header back through `process` (one small read): `finished`
 // is true once the executor reports loaded or failed, and `out` gets the output
