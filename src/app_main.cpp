@@ -347,6 +347,8 @@ void paint_window(HWND window) {
         status = g_status_text;
         info = g_info_text;
     }
+    const std::wstring status_text = aether::utf8_to_wide(status);
+    const std::wstring info_text = aether::utf8_to_wide(info);
 
     // The header: title, subtitle and the live state pill.
     draw_text(dc, make_rect(18, 8, width - 190, 34), L"Runtime Broker", kText, g_font_title,
@@ -423,9 +425,9 @@ void paint_window(HWND window) {
         RECT line = make_rect(0, bar.top, width, 1);
         FillRect(dc, &line, g_brush_border);
     }
-    draw_text(dc, make_rect(14, bar.top + 1, width / 2 - 18, 26), status, kText, g_font_subtitle,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    draw_text(dc, make_rect(width / 2, bar.top + 1, width - width / 2 - 14, 26), info, kMuted,
+    draw_text(dc, make_rect(14, bar.top + 1, width / 2 - 18, 26), status_text, kText,
+              g_font_subtitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    draw_text(dc, make_rect(width / 2, bar.top + 1, width - width / 2 - 14, 26), info_text, kMuted,
               g_font_subtitle, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
@@ -998,7 +1000,7 @@ int aether::window_main(HINSTANCE instance, int show) {
     window_class.style = CS_HREDRAW | CS_VREDRAW;
     window_class.lpfnWndProc = window_proc;
     window_class.hInstance = instance;
-    window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window_class.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
     window_class.hbrBackground = nullptr;
     window_class.lpszClassName = L"RuntimeBrokerWindow";
     if (RegisterClassW(&window_class) == 0) return 1;
