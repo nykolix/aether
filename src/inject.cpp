@@ -536,6 +536,55 @@ void InjectedPayload::close_write() {
     handle_ = nullptr;
 }
 
+bool InjectedPayload::clear_mailbox() {
+    if (pid_ == 0 || mailbox_ == 0) return false;
+    std::string open_error;
+    if (!open_write(open_error)) {
+        LOG_WARN("mailbox: %s; the mailbox was not cleared", open_error.c_str());
+        return false;
+    }
+    bool ok = true;
+    // Overwrite the script, output and error areas with zeros.
+    const std::size_t areas[3] = {ExecMailbox::kScriptOffset, ExecMailbox::kOutputOffset,
+                                   ExecMailbox::kErrorOffset};
+    const std::size_t sizes[3] = {sizeof(ExecMailbox::script), sizeof(ExecMailbox::output),
+                                   sizeof(ExecMailbox::error)};
+    for (int i = 0; i < 3 && ok; ++i) {
+        const std::vector<char> zeros(sizes[i], '\0');
+        std::size_t written = 0;
+        if (sys::write_memory(handle_, mailbox_ + areas[i], zeros.data(), zeros.size(), &written) <
+                0 ||
+            written != zeros.size()) {
+            ok = false;
+        }
+    }
+    // Reset the two length fields.
+    const std::uint32_t zero = 0;
+    if (ok) {
+        std::size_t written = 0;
+        if (sys::write_memory(handle_, mailbox_ + offsetof(AETHER_EXEC_MAILBOX, script_length),
+                              &zero, sizeof(zero), &written) < 0 ||
+            written != sizeof(zero)) {
+            ok = false;
+        }
+        written = 0;
+        if (ok &&
+            (sys::write_memory(handle_, mailbox_ + offsetof(AETHER_EXEC_MAILBOX, output_length),
+                               &zero, sizeof(zero), &written) < 0 ||
+             written != sizeof(zero))) {
+            ok = false;
+        }
+    }
+    close_write();
+    if (!ok) {
+        LOG_WARN("mailbox: the clear failed; the script, output or error may still be in the "
+                 "client");
+        return false;
+    }
+    ++mailbox_clears_;
+    return true;
+}
+
 bool InjectedPayload::start(const Process& process, std::string& error) {
     remove();
 
@@ -720,6 +769,10 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
         last_error_ = error;
         return false;
     }
+    // The answer (its prints and error) was read: clear the mailbox so the
+    // script text and prints do not stay in the client's memory. A clear that
+    // fails is logged and the run goes on.
+    clear_mailbox();
     if (!out.error.empty()) {
         last_error_ = out.error;
         error = out.error;
@@ -793,6 +846,10 @@ bool InjectedPayload::poll_loop(const Process& process, std::string& printed,
     if (done) {
         loop_active_ = false;
         loop_id_ = 0;
+        // The loop ended: its last prints and error were read, so the mailbox
+        // is cleared now (a running loop's output is not cleared before it
+        // ends). A clear that fails is logged and the run goes on.
+        clear_mailbox();
         if (!out.error.empty()) {
             error = out.error;
             last_error_ = out.error;
@@ -857,6 +914,7 @@ void InjectedPayload::remove() {
         writes_ = 0;
         client_thread_ = 0;
         calls_ = 0;
+        mailbox_clears_ = 0;
         loop_id_ = 0;
         loop_printed_ = 0;
         loop_base_writes_ = 0;
@@ -926,6 +984,7 @@ void InjectedPayload::remove() {
     writes_ = 0;
     client_thread_ = 0;
     calls_ = 0;
+    mailbox_clears_ = 0;
     loop_id_ = 0;
     loop_printed_ = 0;
     loop_base_writes_ = 0;

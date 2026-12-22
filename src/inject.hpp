@@ -100,6 +100,9 @@ public:
     // The client method calls the executor's thread made (Destroy, TakeDamage);
     // the --stealth report shows them and the thread.
     std::uint32_t calls() const { return calls_; }
+    // How many times the mailbox was cleared after an answer was read (its
+    // script, output and error zeroed); the --stealth report shows it.
+    std::uint64_t mailbox_clears() const { return mailbox_clears_; }
 
     // Sends a script to the in-client executor and waits for its answer with the
     // same request id: `out.output` (in result()) gets what it printed, and
@@ -140,6 +143,11 @@ private:
     // write (close_write).
     bool open_write(std::string& error);
     void close_write();
+    // Clears the mailbox after an answer was read: its script, output and
+    // error areas are overwritten with zeros and script_length and
+    // output_length are reset, through a write handle opened for this write
+    // and closed right after. A clear that fails is logged.
+    bool clear_mailbox();
 
     HANDLE handle_ = nullptr;  // the open write handle (only during a write burst)
     std::uint32_t pid_ = 0;    // the client's pid (to reopen a write handle)
@@ -165,6 +173,7 @@ private:
     std::uint32_t writes_ = 0;         // writes the executor's thread made
     std::uint32_t client_thread_ = 0;  // the executor thread's id inside the client
     std::uint32_t calls_ = 0;          // client method calls the executor's thread made
+    std::uint64_t mailbox_clears_ = 0;  // mailbox clears after the answer was read
     std::string last_error_;
     std::uint32_t loop_id_ = 0;         // the running loop's request id
     std::size_t loop_printed_ = 0;      // how much of its output was shown

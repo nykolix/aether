@@ -99,9 +99,14 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   the test script ran, and removes it before the loader exits
   (`NtFreeVirtualMemory` after the executor's thread has ended, and the original
   bytes put back at the stub and at every patched check site; the removal opens
-  one write handle for these writes and closes it at the end). Otherwise the
-  loader stays external and read-only (no thread, no memory writes) and logs
-  why.
+  one write handle for these writes and closes it at the end). After a script's
+  answer (its prints and error) is read, or a loop's last prints once the loop
+  has ended, the mailbox's script, output and error areas are overwritten with
+  zeros and script_length and output_length reset through a write handle opened
+  for that clear and closed right after, so script text and prints do not stay
+  in the client's memory; a clear that fails is logged and the run goes on.
+  Otherwise the loader stays external and read-only (no thread, no memory writes)
+  and logs why.
 - `src/integrity.cpp` - patching the anti-tamper's integrity checks: finds its
   check sites in the client's module - the page checks and the code-patch
   validation routines - by placeholder AOB patterns (like the signatures and
@@ -642,6 +647,18 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     dashboard was opened. The dashboard's in-client row reads the same counters
     as the report (the loop "not running" state cannot tell a loop that ended
     on its own from one that was stopped).
+36. **A mailbox clear is a write, not a wipe of the page.** After reading an
+    answer, the mailbox's script, output and error areas are overwritten with
+    zeros and script_length and output_length reset through a write handle
+    opened for that clear and closed right after; the header's magic, request id,
+    request state, writes, calls, thread id, the API block and the loop flag
+    stay as they are, so the page still carries the mailbox's magic and the last
+    counters. The clear is five writes, so a scan taken during it can see a
+    half-cleared page; a clear that fails (a handle or a write error) is logged,
+    is not counted, and leaves the mailbox as it was. A loop's mailbox is only
+    cleared once the loop has ended (it returned or failed); a loop that the
+    loader stops is not cleared (its page is freed with the payload), and the
+    start's readiness answer is not cleared either.
 33. **Anchored and jump are raw one-byte and float writes too.** `Anchored` and
     `Jump` are read and written as one byte at their offsets (0 for false, 1 for
     true; the read is a boolean, the write takes a boolean), `JumpPower` as one
@@ -761,7 +778,9 @@ rewritten after the client restored the patched sites while the executor ran,
 and whether the sites still held the bypass when the report was printed;
 the `injected scripts` line shows how many scripts were sent to the in-client
 executor, the bytes written into its mailbox, the bytes read back, and the last
-error (or `none`).
+error (or `none`); the `mailbox` line shows how many times the mailbox was
+cleared after an answer was read (its script, output and error zeroed and the two
+lengths reset), or that it was not cleared (no answer was read).
 
 With the executor running, `--script` files are sent to it instead of running in
 the loader's own Lua host: each script is written into the mailbox with a new

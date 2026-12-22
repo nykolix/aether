@@ -373,6 +373,10 @@ void StealthSession::set_integrity_reapply(std::uint64_t reapplied, std::string_
     integrity_reapply_.assign(report.data(), report.size());
 }
 
+void StealthSession::set_mailbox_clears(std::uint64_t clears) {
+    mailbox_clears_ = clears;
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -892,6 +896,13 @@ void StealthSession::print_report() {
                 static_cast<unsigned long long>(s.script_bytes_sent),
                 static_cast<unsigned long long>(s.script_bytes_back),
                 injection_last_error_.empty() ? "none" : injection_last_error_.c_str());
+    if (mailbox_clears_ == 0) {
+        report_print("  mailbox               : not cleared (no answer was read)\n");
+    } else {
+        report_print("  mailbox               : %llu clears (script, output and error zeroed and their "
+                    "lengths reset after the answer was read)\n",
+                    static_cast<unsigned long long>(mailbox_clears_));
+    }
     if (client_thread_ != 0) {
         report_print("  in-client writes      : %llu writes by the client thread %u (the executor "
                     "thread inside the client: Part.Position, Part.Size, Part.Color, Part.Anchored, "

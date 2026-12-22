@@ -150,6 +150,9 @@ public:
     // The integrity bypass re-applications and whether the patched sites still
     // held the bypass when the report was printed; the report shows them.
     void set_integrity_reapply(std::uint64_t reapplied, std::string_view report);
+    // How many times the mailbox was cleared after an answer was read; the
+    // report shows it.
+    void set_mailbox_clears(std::uint64_t clears);
 
     // Reads memory. Every region the range touches is queried first: a free,
     // reserved, guard or no-access region makes the read fail before any read
@@ -249,6 +252,7 @@ private:
     std::uint32_t calls_thread_ = 0;      // the thread that made them
     std::string integrity_reapply_;       // the bypass re-applications (report line)
     std::uint64_t integrity_reapplied_ = 0;  // how many bypass re-applications ran
+    std::uint64_t mailbox_clears_ = 0;       // mailbox clears after answers were read
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

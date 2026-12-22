@@ -391,6 +391,7 @@ int wmain(int argc, wchar_t** argv) {
             process.set_integrity_reapply(
                 payload.integrity_reapplied(),
                 aether::integrity_reapply_summary(payload.integrity(), holding));
+            process.set_mailbox_clears(payload.mailbox_clears());
         }
         payload.remove();   // remove the payload before the loader exits
         if (options.stealth) process.print_report();
