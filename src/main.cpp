@@ -2,6 +2,7 @@
 #include "dashboard.hpp"
 #include "disguise.hpp"
 #include "inject.hpp"
+#include "integrity.hpp"
 #include "log.hpp"
 #include "lua_host.hpp"
 #include "markers.hpp"
@@ -439,6 +440,8 @@ int wmain(int argc, wchar_t** argv) {
                 process.set_injection_state(state, true);
                 process.set_executor_start(payload.start_address(), payload.start_in_module(),
                                             payload.start_module(), payload.entry_address());
+                process.set_integrity_report(
+                    aether::integrity_summary(payload.integrity()));
             } else {
                 LOG_ERR("injection failed: %s", payload_error.c_str());
                 payload.remove();

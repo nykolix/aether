@@ -42,6 +42,7 @@ add_library(aether_core STATIC
   src/disguise.cpp
   src/guard_watch.cpp
   src/markers.cpp
+  src/integrity.cpp
   src/scrub.cpp
   src/self_check.cpp
   src/reexec.cpp

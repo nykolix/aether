@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "integrity.hpp"
 #include "payload.hpp"
 #include "process.hpp"
 
@@ -43,7 +44,10 @@ void check_injection(const Process& process, InjectCheck& out);
 // address is inside the client module and not at the payload entry outside
 // every module; when no stub can be placed the thread starts at the entry. It
 // waits until the mailbox says the Luau state started and the built-in test
-// script ran, and removes the stub and the image before the loader exits.
+// script ran, and removes the stub and the image before the loader exits. After
+// the stub is placed, the anti-tamper's integrity check sites in the client's
+// module are found and patched (below) so the checks do not flag the mapped
+// image's pages, the stub and the patched bytes.
 class InjectedPayload {
 public:
     InjectedPayload() = default;
@@ -72,6 +76,10 @@ public:
     bool start_in_module() const { return in_module_; }
     std::string_view start_module() const { return module_; }
 
+    // The anti-tamper's integrity check sites found and patched; the --stealth
+    // report shows them.
+    const IntegrityPatch& integrity() const { return integrity_; }
+
     // Sends a script to the in-client executor and waits for its answer with the
     // same request id: `out.output` (in result()) gets what it printed, and
     // `error` why it failed. The Luau state inside the client is kept between
@@ -96,6 +104,7 @@ private:
     std::uintptr_t stub_address_ = 0;           // the stub written into the client's module
     std::vector<std::uint8_t> stub_original_;  // the bytes it replaced
     std::uint32_t stub_protect_ = 0;            // the page's protection before the write
+    IntegrityPatch integrity_;                 // the integrity check sites patched
     ExecResult result_;
     std::uint32_t request_id_ = 0;
     std::uint64_t scripts_sent_ = 0;

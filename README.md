@@ -85,11 +85,26 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   and starts the remote thread with `NtCreateThreadEx` at that stub
   (`rcx` = the mailbox), so the thread's start address is inside the client
   module instead of the payload entry outside every module (without a cave it
-  starts at the entry), polls the mailbox through the read session until the
-  Luau state started and the test script ran, and removes it before the loader
-  exits (`NtFreeVirtualMemory` after the executor's thread has ended, and the
-  stub's original bytes put back). Otherwise the loader stays external and
-  read-only (no thread, no memory writes) and logs why.
+  starts at the entry). After the stub is placed, the anti-tamper's integrity
+  check sites are found and patched (below, `src/integrity.cpp`) so the checks
+  do not flag the mapped pages, the stub and the patched bytes. It polls the
+  mailbox through the read session until the Luau state started and the test
+  script ran, and removes it before the loader exits (`NtFreeVirtualMemory`
+  after the executor's thread has ended, and the original bytes put back at the
+  stub and at every patched check site). Otherwise the loader stays external
+  and read-only (no thread, no memory writes) and logs why.
+- `src/integrity.cpp` - patching the anti-tamper's integrity checks: finds its
+  check sites in the client's module - the page checks and the code-patch
+  validation routines - by placeholder AOB patterns (like the signatures and
+  markers: fill them in from a disassembly of the client version being
+  patched), and overwrites each found site's entry with a placeholder bypass
+  (`xor rax, rax; ret; nop`), making its page writable for the write and
+  putting the old protection back. Sites outside an executable region are
+  counted as found but not patched. The original bytes and protections are put
+  back when the executor is removed. The `--stealth` report's `integrity
+  checks` line says how many sites were found and patched, says `no check site
+  found` (not clear) when none matched, and `unknown (...)` when the module
+  could not be scanned.
 - `src/payload.cpp` - the executor image and its manual mapping: reads
   `aether-exec.dll` next to `aether.exe` (a self-contained PE: the Luau VM plus
   the bootstrap entry), allocates `SizeOfImage` with `NtAllocateVirtualMemory`,
@@ -469,9 +484,14 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     client's module (it is not patched into any integrity check), and when no
     cave is found the thread starts at the image's own entry point outside
     every module. The image's pages are private memory a region scan can see,
-    and nothing patches the anti-tamper checks. A script sent through the
-    mailbox is capped at 12287
-    bytes and its prints at 1024 bytes, it is plain Luau with `print`, `task`
+    and the guard's integrity checks are patched only at the sites its
+    placeholder patterns find: a page check or code-patch check the patterns
+    miss (or none found at all) is reported as found-and-patched or as no
+    site found, not as clear, and the bypass (`xor rax, rax; ret; nop`) is a
+    placeholder like the patterns, so a check that expects another value for
+    "clear" or one the bypass itself trips is not covered. A script sent
+    through the mailbox is capped at 12287 bytes and its prints at 1024 bytes,
+    it is plain Luau with `print`, `task`
     and `wait` (no game API, no reads of the game) and it does not write to the
     game; the Luau state lives inside the client, kept between scripts, and
     `task.wait` sleeps in the executor's own thread (capped at 60 seconds a
@@ -575,6 +595,11 @@ shows the verdict and whether the payload ran or the loader stayed external;
 the `executor start` line shows the address the executor's thread started at
 and whether it was inside the client's module (the stub it jumped from and the
 payload entry it reached), or `outside the module` when no stub was placed;
+the `integrity checks` line shows how many anti-tamper integrity check sites
+were found in the client's module and patched for the executor's changes (the
+mapped pages, the client-module stub and the patched bytes), or `no check site
+found` when none matched, or `unknown (...)` when the module could not be
+scanned;
 the `injected scripts` line shows how many scripts were sent to the in-client
 executor, the bytes written into its mailbox, the bytes read back, and the last
 error (or `none`).
@@ -746,6 +771,7 @@ src/
   driver_ioctl.h shared requests and IOCTL codes (user mode + driver)
   guard_watch.*  guard activity watch: guard threads' CPU time/state + guard driver
   markers.*      anti-tamper marker scan: guard strings, names and byte patterns
+  integrity.*    anti-tamper integrity checks: check sites found and patched
   self_check.*   loader's own process check: title, PEB, modules, RWX, strings
   scrub.*        loader's own strings, XORed in its image and decoded at use
   roblox.*       DataModel, instance tree, offsets + --offsets parser

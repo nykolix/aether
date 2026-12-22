@@ -128,6 +128,9 @@ public:
     void set_disguise(std::string_view disguise);
     // The anti-tamper marker scan's summary; the report shows it.
     void set_markers_report(std::string_view report);
+    // The integrity check sites patched in the client's module; the report
+    // shows how many were found and patched (or that none was found).
+    void set_integrity_report(std::string_view report);
     // The self-check's summary; the report shows it.
     void set_self_check(std::string_view report);
     // The in-client executor's traffic: scripts sent, bytes exchanged and the
@@ -207,6 +210,7 @@ private:
     std::string injection_state_;
     std::string disguise_;
     std::string markers_report_;
+    std::string integrity_report_;
     std::string self_check_;
     std::string injection_last_error_;
     std::uintptr_t executor_start_ = 0;  // where the executor's thread started

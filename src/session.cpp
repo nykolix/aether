@@ -334,6 +334,10 @@ void StealthSession::set_markers_report(std::string_view report) {
     markers_report_.assign(report.data(), report.size());
 }
 
+void StealthSession::set_integrity_report(std::string_view report) {
+    integrity_report_.assign(report.data(), report.size());
+}
+
 void StealthSession::set_self_check(std::string_view report) {
     self_check_.assign(report.data(), report.size());
 }
@@ -853,6 +857,10 @@ void StealthSession::print_report() {
         std::printf("  executor start        : none (the loader stayed external, or injection "
                     "failed)\n");
     }
+    std::printf("  integrity checks     : %s\n",
+                integrity_report_.empty()
+                    ? "not run (no injection, or it failed before the checks were patched)"
+                    : integrity_report_.c_str());
     std::printf("  injected scripts      : %llu sent, %llu bytes to the client, %llu bytes back, "
                 "last error: %s\n",
                 static_cast<unsigned long long>(s.scripts_sent),

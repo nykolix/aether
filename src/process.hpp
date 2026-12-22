@@ -57,6 +57,11 @@ public:
     void set_markers_report(std::string_view report) const {
         session_.set_markers_report(report);
     }
+    // The integrity check sites patched in the client's module; the --stealth
+    // report shows them.
+    void set_integrity_report(std::string_view report) const {
+        session_.set_integrity_report(report);
+    }
     // The self-check's summary; the --stealth report shows it.
     void set_self_check(std::string_view report) const { session_.set_self_check(report); }
     // The in-client executor's traffic: scripts sent, bytes exchanged and the

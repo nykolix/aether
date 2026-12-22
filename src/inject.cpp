@@ -568,9 +568,35 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     }
     const std::uintptr_t start = stub_placed ? stub.address : entry;
 
+    // The anti-tamper's integrity check sites in the client's module: find them
+    // and patch them so the checks do not flag the changes the executor makes
+    // (the mapped image's pages, the start stub in the client's module and the
+    // patched bytes themselves). With no site found nothing is patched.
+    IntegrityPatch integrity;
+    {
+        std::vector<Process::LoadedModule> modules;
+        Process::LoadedModule client;
+        if (client_module(process, modules, client)) {
+            find_integrity_sites(process, client.base, client.size,
+                                  file_name(wide_to_utf8(client.name)), integrity);
+        } else {
+            integrity.detail = "the client's module could not be found";
+        }
+        if (integrity.scanned && integrity.sites_found > 0) {
+            patch_integrity_sites(handle, integrity);
+        }
+        if (integrity.sites_patched > 0) {
+            LOG_INFO("integrity checks: %zu site(s) found, %zu patched", integrity.sites_found,
+                     integrity.sites_patched);
+        } else {
+            LOG_WARN("integrity checks: %s", integrity_summary(integrity).c_str());
+        }
+    }
+
     HANDLE thread = nullptr;
     if (sys::create_thread(handle, start, mailbox, &thread) < 0 || !thread) {
         error = "NtCreateThreadEx failed for the executor image";
+        restore_integrity_sites(handle, integrity);
         if (stub_placed) remove_module_stub(handle, stub.address, stub.original, stub.protect);
         sys::free_memory(handle, mailbox, kMailboxPageSize);
         sys::free_memory(handle, remote, static_cast<std::size_t>(image_size));
@@ -591,6 +617,7 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
     stub_address_ = stub_placed ? stub.address : 0;
     stub_original_ = stub_placed ? stub.original : std::vector<std::uint8_t>();
     stub_protect_ = stub_placed ? stub.protect : 0;
+    integrity_ = integrity;
     result_ = result;
 
     // Wait until the mailbox says the Luau state started and the built-in test
@@ -669,6 +696,7 @@ void InjectedPayload::remove() {
         stub_address_ = 0;
         stub_original_.clear();
         stub_protect_ = 0;
+        integrity_ = {};
         return;
     }
 
@@ -686,7 +714,9 @@ void InjectedPayload::remove() {
         thread_ = nullptr;
     }
     if (ended) {
-        // Put the client's own bytes back where the start stub was written.
+        // Put the integrity check sites' own bytes back first, then the bytes
+        // where the start stub was written.
+        restore_integrity_sites(handle_, integrity_);
         if (stub_address_ != 0) {
             remove_module_stub(handle_, stub_address_, stub_original_, stub_protect_);
         }
@@ -695,8 +725,8 @@ void InjectedPayload::remove() {
             sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
         }
     } else {
-        LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX and its start "
-                 "stub in place",
+        LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX, its start "
+                 "stub and its patched check sites in place",
                  static_cast<unsigned long long>(remote_));
     }
     mailbox_ = 0;
@@ -710,6 +740,7 @@ void InjectedPayload::remove() {
     stub_address_ = 0;
     stub_original_.clear();
     stub_protect_ = 0;
+    integrity_ = {};
 
     sys::close(handle_);
     handle_ = nullptr;
