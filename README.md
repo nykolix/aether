@@ -85,14 +85,23 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   and starts the remote thread with `NtCreateThreadEx` at that stub
   (`rcx` = the mailbox), so the thread's start address is inside the client
   module instead of the payload entry outside every module (without a cave it
-  starts at the entry). After the stub is placed, the anti-tamper's integrity
-  check sites are found and patched (below, `src/integrity.cpp`) so the checks
-  do not flag the mapped pages, the stub and the patched bytes. It polls the
-  mailbox through the read session until the Luau state started and the test
-  script ran, and removes it before the loader exits (`NtFreeVirtualMemory`
-  after the executor's thread has ended, and the original bytes put back at the
-  stub and at every patched check site). Otherwise the loader stays external
-  and read-only (no thread, no memory writes) and logs why.
+  starts at the entry). The handle is opened only for the injection, with
+  `PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_CREATE_THREAD`; as soon as
+  the thread is started it is closed again, and every later write (a script,
+  the stop flag, a restored stub, an integrity re-apply) opens a handle with
+  only `PROCESS_VM_OPERATION | PROCESS_VM_WRITE` for that write and closes it
+  right after, so no handle to the client carries the thread right after
+  startup and no write handle is held between writes (the read session's handle
+  is only open during bursts). After the stub is placed, the anti-tamper's
+  integrity check sites are found and patched (below, `src/integrity.cpp`) so
+  the checks do not flag the mapped pages, the stub and the patched bytes. It
+  polls the mailbox through the read session until the Luau state started and
+  the test script ran, and removes it before the loader exits
+  (`NtFreeVirtualMemory` after the executor's thread has ended, and the original
+  bytes put back at the stub and at every patched check site; the removal opens
+  one write handle for these writes and closes it at the end). Otherwise the
+  loader stays external and read-only (no thread, no memory writes) and logs
+  why.
 - `src/integrity.cpp` - patching the anti-tamper's integrity checks: finds its
   check sites in the client's module - the page checks and the code-patch
   validation routines - by placeholder AOB patterns (like the signatures and
@@ -148,7 +157,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   `Instance.new`), writes its thread id, a count of the writes it made and a
   count of the client method calls it made (`Destroy`, `TakeDamage`) into the
   mailbox header, then loops on the mailbox's request id: a new id runs its
-  script in a coroutine
+  script in a coroutine (the proxies' metatable is named "Instance", a neutral
+  name, not "Aether.Instance")
   (so `task.wait` yields and resumes after the wait), writes the prints with
   the same id in `request_state` done, or the error with it failed; a request
   with the loop flag (the `loop` field Aether writes before the request id) runs
@@ -177,14 +187,14 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 - `src/reexec.cpp` - running from a neutral-named copy: at startup, when this
   executable's own file name contains "aether" or "executor" (any case), it is
   copied to a Windows-looking name in the temp folder (`RuntimeBroker.exe`, then
-  `RuntimeBroker2.exe` / `RuntimeBroker3.exe` if that exists), started with the
+  `RuntimeBroker2.exe` ... `RuntimeBroker9.exe` when that exists), started with the
   same arguments in the same console, and the original logs the switch and
   exits; when the copy or the start fails, it is logged and the run goes on from
   the original file.
 - `src/driver.cpp` - the kernel helper driver (`--driver <path>`): registers the
   `.sys` file as a demand-start service under a neutral name
   (`RuntimeBrokerHelper`, `ImagePath` `\??\<full path>`), loads it on demand with
-  `NtLoadDriver`, opens `\\.\AetherHelper` with `NtOpenFile` and asks the driver
+  `NtLoadDriver`, opens `\\.\RuntimeBrokerHelper` with `NtOpenFile` and asks the driver
   (via `NtDeviceIoControlFile`: `IOCTL_AETHER_OPEN` / `CLOSE` / `QUERY` / `READ`
   / `BASIC`) to open the client and serve reads and region queries, so no
   process handle to the client sits in Aether's own handle table; on exit it
@@ -457,7 +467,7 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 23. **The neutral-named copy is one copy, made once.** The switch only happens
     when the loader's own file name contains "aether" or "executor"; it copies
     the executable to the temp folder (`RuntimeBroker.exe`, then
-    `RuntimeBroker2.exe` / `RuntimeBroker3.exe` when that file already exists,
+    `RuntimeBroker2.exe` ... `RuntimeBroker9.exe` when that file already exists,
     never over it), starts the copy with the same arguments, and exits - the
     copy's name has no telltale word, so it does not copy itself again. A copy
     is a byte copy: its version resource, imports and file contents still say
@@ -606,6 +616,32 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     count is sampled when the report is being prepared, just before the
     payload is removed and its originals put back; it is a snapshot of that
     moment, not proof the client's checks accept the bypass.
+34. **The write handle is short-lived, not invisible.** After the executor's
+    thread is started the injection handle is closed and each write reopens a
+    handle with `PROCESS_VM_OPERATION | PROCESS_VM_WRITE` and closes it right
+    after; a handle-enumeration scan taken during a write still sees that
+    handle (it is a foreign handle to the client), and one taken between writes
+    sees no write handle. The open does not carry write access between writes,
+    so it no longer shows a write-and-thread handle for the whole run, but the
+    writes themselves (script, stop flag, restored bytes, freed pages) are all
+    done through Aether's own process, not through the client's thread. The
+    telltale names are neutral now (the instance metatable is "Instance",
+    the driver's device is `\\.\RuntimeBrokerHelper`, and up to nine
+    `RuntimeBroker<N>.exe` copies are tried before the original file name is
+    used); the "aether" in longer literals (`aether.offsets`, `--help` text) is
+    still not scrubbed, the neutral copies stay in the temp folder, and the
+    handles and `NtProtectVirtualMemory` windows are still observable while a
+    write is in progress.
+35. **`--report` and `--hold` only add convenience.** `--report` appends to the
+    file (it never truncates), so an old report is kept below a new one and
+    lines that wrap past 2048 characters are cut; it does not change the
+    console report. `--hold` only loops the loader's own polling: it cannot
+    keep the client's executor alive if the client exits, it takes the console
+    (no stdin prompt), and it stops on Esc (or when Esc is already down, which
+    can end it at once); the dashboard stays open in it only when the console
+    dashboard was opened. The dashboard's in-client row reads the same counters
+    as the report (the loop "not running" state cannot tell a loop that ended
+    on its own from one that was stopped).
 33. **Anchored and jump are raw one-byte and float writes too.** `Anchored` and
     `Jump` are read and written as one byte at their offsets (0 for false, 1 for
     true; the read is a boolean, the write takes a boolean), `JumpPower` as one
@@ -779,7 +815,10 @@ with the verdict.
 While the loader runs, a full-screen dashboard is on the console: the title bar
 shows the pid, the client version and where the offsets came from, the next row
 the READ-ONLY or INJECTED badge beside the injection verdict, the third row six
-live counters (syscalls, reads, decoys, bursts, opens, failed), and the rest is
+live counters (syscalls, reads, decoys, bursts, opens, failed), a fourth row the
+in-client activity (writes by the executor's thread and its thread id, client
+method calls, whether a loop is running and the integrity bypass
+re-applications), and the rest is
 a bordered output pane with the newest log and script lines. `Esc` closes it
 back to the prompt. It needs a real console; when output is not a console the
 dashboard is skipped and the loader behaves as before.
@@ -808,7 +847,7 @@ that fails is logged and the original goes on. The `--stealth` report's
 `--driver <path>` reads through a small kernel helper driver: Aether registers
 the `.sys` as a demand-start service under a neutral name, loads it with
 `NtLoadDriver` (administrator rights and a signed or test-signed driver are
-needed), opens `\\.\AetherHelper` and asks the driver to open the client inside
+needed), opens `\\.\RuntimeBrokerHelper` and asks the driver to open the client inside
 the kernel - so no process handle to the client sits in Aether's own handle
 table - then reads chunks, queries regions and asks for the PEB through the
 driver, with the same pacing (pauses, decoys, burst caps, backward bursts,
@@ -826,7 +865,21 @@ and flushed as it is written, so the file can be read back afterwards or while
 the run is still going. Without `--log` nothing is written to disk, and a file
 that cannot be opened is logged and skipped (the run goes on console-only). The
 `--stealth` report is printed straight to the console and is not copied into the
-log file.
+log file unless `--report` is given.
+
+`--report <path>` appends the `--stealth` report itself (session, injection,
+executor start, integrity checks and re-apply, in-client writes, calls and loops,
+self-check) to that text file as well as the console: each line is prefixed with
+the same timestamp and flushed per line. Without `--report` the report goes to
+the console only; a file that cannot be opened is logged and skipped, and the
+report still goes to the console.
+
+`--hold` keeps the loader running after the `--script` files, the `--hub` folder
+and any `--loop` have finished: it pumps the dashboard, the read session's
+bursts and the integrity re-apply polling until Esc is pressed (or the terminal
+closes), then prints the `--stealth` report and exits as before. Without `--hold`
+the loader leaves when there is nothing left to do. With `--hold` and no
+`--script`, Lua is not read from stdin (the hold loop takes the console).
 
 `--watch` watches the files given with `--script`: when one changes on disk (its
 modification time or size changes, checked at most every 200 ms), the loader

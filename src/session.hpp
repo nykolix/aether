@@ -140,16 +140,16 @@ public:
     // The writes the in-client executor's thread made (the write APIs) and that
     // client thread's id; the report shows them.
     void set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id);
-    // The background loops started in the client, the writes the loop made and
-    // whether it was stopped; the report shows them.
-    void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes, bool stopped);
+    // The background loops started in the client, the writes the loop made,
+    // whether one is running and whether it was stopped; the report shows them.
+    void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes, bool running,
+                              bool stopped);
     // The client method calls the in-client executor's thread made (Destroy,
     // TakeDamage) and that thread's id; the report shows them.
     void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id);
-    // The integrity bypass re-applications: how many ran and whether the
-    // patched sites still held the bypass when the report was printed; the
-    // report shows them.
-    void set_integrity_reapply(std::string_view report);
+    // The integrity bypass re-applications and whether the patched sites still
+    // held the bypass when the report was printed; the report shows them.
+    void set_integrity_reapply(std::uint64_t reapplied, std::string_view report);
 
     // Reads memory. Every region the range touches is queried first: a free,
     // reserved, guard or no-access region makes the read fail before any read
@@ -182,6 +182,15 @@ public:
     std::string_view offsets_source() const { return offsets_source_; }
     std::string_view injection_state() const { return injection_state_; }
     bool injected() const { return injected_; }
+    // The live in-client activity for the dashboard: the writes the executor's
+    // thread made, that thread's id, the client method calls, the loops
+    // started and whether one is running, and the integrity re-applications.
+    std::uint64_t in_client_writes() const { return in_client_writes_; }
+    std::uint32_t client_thread_id() const { return client_thread_; }
+    std::uint32_t in_client_calls() const { return in_client_calls_; }
+    std::uint32_t loops_started() const { return loops_started_; }
+    bool loop_running() const { return loop_running_; }
+    std::uint64_t integrity_reapplied() const { return integrity_reapplied_; }
 
     // Ends the current burst and prints what the session did.
     void print_report();
@@ -234,10 +243,12 @@ private:
     std::uint32_t client_thread_ = 0;     // that thread's id inside the client
     std::uint32_t loops_started_ = 0;     // background loops started in the client
     std::uint64_t loop_writes_ = 0;       // writes the loop made
+    bool loop_running_ = false;           // a loop script is running now
     bool loop_stopped_ = false;           // the loop was stopped by the loader
     std::uint32_t in_client_calls_ = 0;   // client method calls made in the executor
     std::uint32_t calls_thread_ = 0;      // the thread that made them
     std::string integrity_reapply_;       // the bypass re-applications (report line)
+    std::uint64_t integrity_reapplied_ = 0;  // how many bypass re-applications ran
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

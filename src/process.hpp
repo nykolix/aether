@@ -76,11 +76,12 @@ public:
     void set_in_client_writes(std::uint64_t writes, std::uint32_t thread_id) const {
         session_.set_in_client_writes(writes, thread_id);
     }
-    // The background loops started in the client, the writes the loop made and
-    // whether it was stopped; the --stealth report shows them.
-    void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes,
+    // The background loops started in the client, the writes the loop made,
+    // whether a loop is running and whether it was stopped; the --stealth
+    // report shows them.
+    void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes, bool running,
                               bool stopped) const {
-        session_.set_in_client_loops(loops_started, writes, stopped);
+        session_.set_in_client_loops(loops_started, writes, running, stopped);
     }
     // The client method calls the in-client executor's thread made and its id;
     // the --stealth report shows them.
@@ -89,9 +90,18 @@ public:
     }
     // The integrity bypass re-applications and whether the sites still hold
     // the bypass; the --stealth report shows them.
-    void set_integrity_reapply(std::string_view report) const {
-        session_.set_integrity_reapply(report);
+    void set_integrity_reapply(std::uint64_t reapplied, std::string_view report) const {
+        session_.set_integrity_reapply(reapplied, report);
     }
+    // The live in-client activity for the dashboard: the writes the executor's
+    // thread made, that thread's id, the client method calls, the loops
+    // started and whether one is running, and the integrity re-applications.
+    std::uint64_t in_client_writes() const { return session_.in_client_writes(); }
+    std::uint32_t client_thread_id() const { return session_.client_thread_id(); }
+    std::uint32_t in_client_calls() const { return session_.in_client_calls(); }
+    std::uint32_t loops_started() const { return session_.loops_started(); }
+    bool loop_running() const { return session_.loop_running(); }
+    std::uint64_t integrity_reapplied() const { return session_.integrity_reapplied(); }
 
     // For the dashboard: the session's counters and its state lines.
     const StealthSession::Stats& stats() const { return session_.stats(); }

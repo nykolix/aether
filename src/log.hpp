@@ -103,6 +103,47 @@ inline void log_raw(const std::string& text) {
     append_log_file(text);
 }
 
+// The report file: when one is open (--report <path>), every line of the
+// --stealth report is also appended to it with a timestamp and flushed per
+// line, so the report can be read back afterwards; the report still goes to
+// the console.
+inline std::ofstream& report_stream() {
+    static std::ofstream stream;
+    return stream;
+}
+
+inline bool open_report_file(const std::wstring& path) {
+    if (path.empty()) return false;
+    std::ofstream& stream = report_stream();
+    if (stream.is_open()) stream.close();
+    stream.clear();
+    stream.open(std::filesystem::path(path), std::ios::out | std::ios::app | std::ios::binary);
+    return stream.is_open();
+}
+
+inline void close_report_file() {
+    std::ofstream& stream = report_stream();
+    if (stream.is_open()) stream.close();
+}
+
+inline void report_print(const char* format, ...) {
+    char text[2048];
+    std::va_list args;
+    va_start(args, format);
+    const int written = std::vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    std::printf("%s", text);
+    std::fflush(stdout);
+    std::ofstream& stream = report_stream();
+    if (!stream.is_open()) return;
+    stream << log_timestamp() << ' ' << text;
+    if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(text) ||
+        text[static_cast<std::size_t>(written) - 1] != '\n') {
+        stream << '\n';
+    }
+    stream.flush();
+}
+
 }  // namespace aether
 
 #define LOG_INFO(fmt, ...)  ::aether::log_line("aether", fmt, ##__VA_ARGS__)

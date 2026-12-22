@@ -14,7 +14,7 @@ namespace {
 const Game* g_game = nullptr;
 LuaHost* g_host = nullptr;
 
-constexpr const char* kInstanceMeta = "Aether.Instance";
+constexpr const char* kInstanceMeta = "Instance";
 
 struct InstanceProxy {
     std::uintptr_t address;

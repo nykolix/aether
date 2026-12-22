@@ -63,6 +63,11 @@ std::size_t reapply_integrity_sites(const Process& process, HANDLE handle,
 // hold the bypass (the caller shows it in the report next to `sites_patched`).
 std::size_t integrity_sites_holding(const Process& process, const IntegrityPatch& patch);
 
+// Reads every patched site back through `process`: true when any patched site
+// no longer holds the bypass (the original bytes are back, so a re-apply has
+// something to rewrite).
+bool integrity_any_restored(const Process& process, const IntegrityPatch& patch);
+
 // One line for the --stealth report: how many re-applications ran and whether
 // the patched sites still hold the bypass when the report is printed
 // (`holding`: how many do), or that no site was patched, or "unknown (...)".

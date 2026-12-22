@@ -133,7 +133,16 @@ public:
     bool loop_stopped() const { return loop_stopped_; }
 
 private:
-    HANDLE handle_ = nullptr;  // the injection handle: write and thread rights
+    // Opens a write handle to the client for one write burst: only
+    // PROCESS_VM_OPERATION | PROCESS_VM_WRITE (the thread right is only asked
+    // for when NtCreateThreadEx is called), so no handle to the client sits in
+    // Aether's handle table between writes. It is closed again after the
+    // write (close_write).
+    bool open_write(std::string& error);
+    void close_write();
+
+    HANDLE handle_ = nullptr;  // the open write handle (only during a write burst)
+    std::uint32_t pid_ = 0;    // the client's pid (to reopen a write handle)
     HANDLE thread_ = nullptr;
     std::uintptr_t remote_ = 0;
     std::uintptr_t image_size_ = 0;

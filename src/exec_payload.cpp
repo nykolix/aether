@@ -40,7 +40,9 @@ int g_loop_ref = 0;
 bool g_loop_active = false;
 ULONGLONG g_loop_resumed_at = 0;
 
-constexpr const char* kInstanceMeta = "Aether.Instance";
+// The metatable's name: a neutral "Instance" (a telltale name would be a
+// string left in the client's memory).
+constexpr const char* kInstanceMeta = "Instance";
 constexpr std::size_t kMaxNameBytes = 256;
 constexpr std::size_t kMaxClassNameBytes = 128;
 constexpr std::size_t kMaxChildren = 0x10000;

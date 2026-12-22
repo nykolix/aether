@@ -20,6 +20,15 @@ struct DashboardInfo {
     std::uint64_t bursts = 0;
     std::uint64_t opens = 0;
     std::uint64_t failed_reads = 0;
+    // The in-client activity: the writes the executor's thread made, that
+    // thread's id, the client method calls, the loops started and whether one
+    // is running, and the integrity bypass re-applications.
+    std::uint64_t in_client_writes = 0;
+    std::uint32_t client_thread = 0;
+    std::uint32_t in_client_calls = 0;
+    std::uint32_t loops_started = 0;
+    bool loop_running = false;
+    std::uint64_t integrity_reapplied = 0;
 };
 
 // The full-screen console dashboard: drawn with box-drawing characters on the

@@ -43,6 +43,8 @@ struct Options {
     bool inject_force = false;
     bool watch = false;
     std::wstring loop_path;
+    std::wstring report_path;
+    bool hold = false;
     std::optional<std::uint32_t> decoys;
     std::uint32_t rate = 0;
 };
@@ -94,6 +96,11 @@ void print_usage() {
         "                     alone, probe the game, print the report and exit\n"
         "  --log <path>       also append every log line and script print to this file,\n"
         "                     timestamped and flushed per line\n"
+        "  --report <path>    also append the --stealth report lines to this file,\n"
+        "                     timestamped and flushed per line\n"
+        "  --hold             after the scripts finish, keep the loader running (pumping\n"
+        "                     the dashboard and re-applying the integrity bypass) until\n"
+        "                     Esc is pressed\n"
         "  --watch            re-run a --script file when it changes on disk (its\n"
         "                     modification time or size changes), in the same Lua host\n"
         "  --wait <seconds>   how long to wait for the game process (default 120)\n"
@@ -169,6 +176,14 @@ aether::DashboardInfo dashboard_info(const aether::Process& process, const std::
     info.bursts = stats.bursts;
     info.opens = stats.opens;
     info.failed_reads = stats.failed_reads;
+    // The in-client activity for the same screen: writes, method calls, the
+    // loop and the integrity bypass re-applications.
+    info.in_client_writes = process.in_client_writes();
+    info.client_thread = process.client_thread_id();
+    info.in_client_calls = process.in_client_calls();
+    info.loops_started = process.loops_started();
+    info.loop_running = process.loop_running();
+    info.integrity_reapplied = process.integrity_reapplied();
     return info;
 }
 
@@ -286,6 +301,10 @@ int wmain(int argc, wchar_t** argv) {
             options.watch = true;
         } else if (arg == L"--loop") {
             options.loop_path = next();
+        } else if (arg == L"--report") {
+            options.report_path = next();
+        } else if (arg == L"--hold") {
+            options.hold = true;
         } else if (arg == L"--inject") {
             options.inject = true;
         } else if (arg == L"--inject-force") {
@@ -317,6 +336,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (!reexec_report.empty()) {
         LOG_WARN("reexec: %s", reexec_report.c_str());
+    }
+
+    // --report <path>: the --stealth report lines also go to this file, with a
+    // timestamp and flushed per line; the report still goes to the console.
+    if (!options.report_path.empty() && !aether::open_report_file(options.report_path)) {
+        LOG_WARN("report: could not open %ls; the report goes to the console only",
+                 options.report_path.c_str());
     }
 
     LOG_INFO("aether 0.1 - external, read-only Roblox script runner");
@@ -356,17 +382,19 @@ int wmain(int argc, wchar_t** argv) {
         if (payload.loop_running()) payload.stop_loop();
         if (options.stealth) {
             process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
-                                         payload.loop_stopped());
+                                         payload.loop_running(), payload.loop_stopped());
             process.set_in_client_calls(payload.calls(), payload.client_thread());
             // Whether the patched integrity check sites still hold the bypass,
             // read now when the report is printed (before the payload is
             // removed and its originals put back).
             const std::size_t holding = payload.integrity_holding(process);
             process.set_integrity_reapply(
+                payload.integrity_reapplied(),
                 aether::integrity_reapply_summary(payload.integrity(), holding));
         }
         payload.remove();   // remove the payload before the loader exits
         if (options.stealth) process.print_report();
+        aether::close_report_file();
         return code;
     };
     LOG_INFO("waiting for %ls ...", options.process_name.c_str());
@@ -583,7 +611,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     // No action asked with --stealth: the startup reads are the session.
-    if (options.stealth && options.scripts.empty() && options.loop_path.empty()) {
+    if (options.stealth && options.scripts.empty() && options.loop_path.empty() && !options.hold) {
         return finish(0);
     }
 
@@ -726,7 +754,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         process.set_in_client_writes(payload.writes(), payload.client_thread());
         process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
-                                     payload.loop_stopped());
+                                     payload.loop_running(), payload.loop_stopped());
         process.set_in_client_calls(payload.calls(), payload.client_thread());
         if (finished) {
             if (!loop_error.empty()) {
@@ -810,7 +838,7 @@ int wmain(int argc, wchar_t** argv) {
         LOG_INFO("dashboard closed; back to the prompt");
     }
 
-    if (options.scripts.empty() && !loop_started) {
+    if (options.scripts.empty() && !loop_started && !options.hold) {
         LOG_INFO("no --script given; reading Lua from stdin, one chunk per line (empty line quits)");
         std::string line;
         while (true) {
@@ -830,9 +858,9 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    // 7. Keep the host running while scripts have work (task.wait, task.delay ...)
-    // or a loop runs; Esc stops them.
-    while (!host.idle() || loop_started) {
+    // 7. Keep the host running while scripts have work (task.wait, task.delay ...),
+    // a loop runs, or --hold asks it to stay; Esc stops them.
+    while (!host.idle() || loop_started || options.hold) {
         host.pump();
         process.tick();  // close the read handle once its burst goes idle
         poll_loop();

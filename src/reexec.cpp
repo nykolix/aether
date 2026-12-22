@@ -7,10 +7,13 @@ namespace {
 
 constexpr std::size_t kMaxPath = 1024;
 
-// The neutral file name the copy runs under: a Windows-looking name with no
-// "aether" and no "executor" in it.
-constexpr const wchar_t* kNeutralNames[] = {L"RuntimeBroker.exe", L"RuntimeBroker2.exe",
-                                            L"RuntimeBroker3.exe"};
+// The neutral file names the copy runs under: Windows-looking names with no
+// "aether" and no "executor" in them (more than three, so a stale copy left
+// in the temp folder does not push the loader back to its own name).
+constexpr const wchar_t* kNeutralNames[] = {
+    L"RuntimeBroker.exe",  L"RuntimeBroker2.exe", L"RuntimeBroker3.exe",
+    L"RuntimeBroker4.exe", L"RuntimeBroker5.exe", L"RuntimeBroker6.exe",
+    L"RuntimeBroker7.exe", L"RuntimeBroker8.exe", L"RuntimeBroker9.exe"};
 
 // The arguments after the program name of a command line (quote-aware).
 std::wstring arguments_after_program(const std::wstring& line) {

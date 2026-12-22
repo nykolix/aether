@@ -356,9 +356,10 @@ void StealthSession::set_in_client_writes(std::uint64_t writes, std::uint32_t th
 }
 
 void StealthSession::set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes,
-                                         bool stopped) {
+                                         bool running, bool stopped) {
     loops_started_ = loops_started;
     loop_writes_ = writes;
+    loop_running_ = running;
     loop_stopped_ = stopped;
 }
 
@@ -367,7 +368,8 @@ void StealthSession::set_in_client_calls(std::uint32_t calls, std::uint32_t thre
     calls_thread_ = thread_id;
 }
 
-void StealthSession::set_integrity_reapply(std::string_view report) {
+void StealthSession::set_integrity_reapply(std::uint64_t reapplied, std::string_view report) {
+    integrity_reapplied_ = reapplied;
     integrity_reapply_.assign(report.data(), report.size());
 }
 
@@ -748,35 +750,37 @@ void StealthSession::print_report() {
     const std::uint32_t mask = s.query_escalated ? kQueryMask : kSmallestMask;
 
     LOG_INFO("stealth session report");
+    report_print("stealth session report\n");
     if (driver_active_) {
         const std::string driver_text(driver_.path_text());
-        std::printf("  read path             : kernel helper driver \"%s\" (%llu reads, %llu region "
-                    "queries; the driver opened the client in the kernel, no handle to the client "
-                    "in Aether's pid)\n",
-                    driver_text.empty() ? "unknown" : driver_text.c_str(),
-                    static_cast<unsigned long long>(s.driver_reads),
-                    static_cast<unsigned long long>(s.driver_queries));
+        report_print("  read path             : kernel helper driver \"%s\" (%llu reads, %llu region "
+                     "queries; the driver opened the client in the kernel, no handle to the client "
+                     "in Aether's pid)\n",
+                     driver_text.empty() ? "unknown" : driver_text.c_str(),
+                     static_cast<unsigned long long>(s.driver_reads),
+                     static_cast<unsigned long long>(s.driver_queries));
     } else if (!driver_fallback_.empty()) {
-        std::printf("  read path             : user-mode handle (--driver could not be used: %s)\n",
-                    driver_fallback_.c_str());
+        report_print("  read path             : user-mode handle (--driver could not be used: %s)\n",
+                     driver_fallback_.c_str());
     } else {
-        std::printf("  read path             : user-mode handle (no --driver; the client's handle "
-                    "is open only during bursts)\n");
+        report_print("  read path             : user-mode handle (no --driver; the client's handle "
+                     "is open only during bursts)\n");
     }
-    std::printf("  handle rights        : %s (0x%X)\n", mask_text(mask).c_str(), mask);
+    report_print("  handle rights        : %s (0x%X)\n", mask_text(mask).c_str(), mask);
     if (s.query_escalated) {
-        std::printf(
+        report_print(
             "  query right          : PEB lookup refused PROCESS_QUERY_LIMITED_INFORMATION, "
             "used PROCESS_QUERY_INFORMATION\n");
     }
-    std::printf("  handle opens / closes: %llu / %llu\n", static_cast<unsigned long long>(s.opens),
-                static_cast<unsigned long long>(s.closes));
-    std::printf("  mask mix             : %llu bursts with PROCESS_VM_READ | "
-                "PROCESS_QUERY_LIMITED_INFORMATION, %llu with PROCESS_VM_READ | "
-                "PROCESS_QUERY_INFORMATION\n",
-                static_cast<unsigned long long>(s.bursts_limited_mask),
-                static_cast<unsigned long long>(s.bursts_query_mask));
-    std::printf(
+    report_print("  handle opens / closes: %llu / %llu\n",
+                 static_cast<unsigned long long>(s.opens),
+                 static_cast<unsigned long long>(s.closes));
+    report_print("  mask mix             : %llu bursts with PROCESS_VM_READ | "
+                 "PROCESS_QUERY_LIMITED_INFORMATION, %llu with PROCESS_VM_READ | "
+                 "PROCESS_QUERY_INFORMATION\n",
+                 static_cast<unsigned long long>(s.bursts_limited_mask),
+                 static_cast<unsigned long long>(s.bursts_query_mask));
+    report_print(
         "  syscalls             : %llu (NtReadVirtualMemory %llu, decoy reads %llu, "
         "NtQueryInformationProcess %llu, NtQueryVirtualMemory %llu)\n",
         static_cast<unsigned long long>(s.syscalls),
@@ -784,31 +788,31 @@ void StealthSession::print_report() {
         static_cast<unsigned long long>(s.decoys),
         static_cast<unsigned long long>(s.query_syscalls),
         static_cast<unsigned long long>(s.virtual_queries));
-    std::printf("  stub pages           : %u used (the stub page moves after 200-2000 system "
+    report_print("  stub pages           : %u used (the stub page moves after 200-2000 system "
                 "calls)\n",
                 static_cast<unsigned>(sys::stub_page_count()));
-    std::printf("  working set          : %llu trims, before %.1f MB, after %.1f MB (empty working "
+    report_print("  working set          : %llu trims, before %.1f MB, after %.1f MB (empty working "
                 "set + heap compact between bursts)\n",
                 static_cast<unsigned long long>(s.trims),
                 static_cast<double>(s.trim_before_bytes) / (1024.0 * 1024.0),
                 static_cast<double>(s.trim_after_bytes) / (1024.0 * 1024.0));
-    std::printf("  page checks          : %llu regions queried, %llu unreadable "
+    report_print("  page checks          : %llu regions queried, %llu unreadable "
                 "(free, reserved, guard or no-access)\n",
                 static_cast<unsigned long long>(s.regions),
                 static_cast<unsigned long long>(s.regions_unreadable));
-    std::printf("  failed reads         : %llu (read syscalls that returned an error; pages are "
+    report_print("  failed reads         : %llu (read syscalls that returned an error; pages are "
                 "checked first)\n",
                 static_cast<unsigned long long>(s.failed_reads));
-    std::printf("  guard pauses         : %llu pauses, %.0f ms total (reads skipped while the "
+    report_print("  guard pauses         : %llu pauses, %.0f ms total (reads skipped while the "
                 "client's guard was running its check)\n",
                 static_cast<unsigned long long>(s.guard_pauses), s.guard_pause_total_ms);
-    std::printf("  decoy reads          : %llu (%u per real read; %llu bytes on random committed "
+    report_print("  decoy reads          : %llu (%u per real read; %llu bytes on random committed "
                 "pages)\n",
                 static_cast<unsigned long long>(s.decoys), static_cast<unsigned>(decoys_per_read_),
                 static_cast<unsigned long long>(s.decoy_bytes));
-    std::printf("  decoy pool           : %llu recollects, %zu regions now (every 1-5 minutes)\n",
+    report_print("  decoy pool           : %llu recollects, %zu regions now (every 1-5 minutes)\n",
                 static_cast<unsigned long long>(s.decoy_recollects), decoy_regions_.size());
-    std::printf("  stealth profile      : %s (decoys %u, pauses %u-%u ms, bursts %zu-%zu bytes, "
+    report_print("  stealth profile      : %s (decoys %u, pauses %u-%u ms, bursts %zu-%zu bytes, "
                 "guard pause %u ms, back-off factor %.1f)\n",
                 profile_name_.c_str(), static_cast<unsigned>(decoys_per_read_), pause_min_ms_,
                 pause_max_ms_, burst_min_bytes_, burst_max_bytes_,
@@ -816,127 +820,127 @@ void StealthSession::print_report() {
     if (s.bursts > 0) {
         const double burst_mean =
             static_cast<double>(s.burst_bytes_total) / static_cast<double>(s.bursts);
-        std::printf("  burst profile        : %llu bursts (%llu capped), real bytes per burst "
+        report_print("  burst profile        : %llu bursts (%llu capped), real bytes per burst "
                     "min %zu, max %zu, mean %.0f (cap %zu - %zu bytes)\n",
                     static_cast<unsigned long long>(s.bursts),
                     static_cast<unsigned long long>(s.bursts_capped), s.burst_bytes_min,
                     s.burst_bytes_max, burst_mean, burst_min_bytes_, burst_max_bytes_);
     } else {
-        std::printf("  burst profile        : no burst with real reads (cap %zu - %zu bytes)\n",
+        report_print("  burst profile        : no burst with real reads (cap %zu - %zu bytes)\n",
                     burst_min_bytes_, burst_max_bytes_);
     }
-    std::printf("  backward bursts       : %llu of %llu bursts (chunks read from the end of the "
+    report_print("  backward bursts       : %llu of %llu bursts (chunks read from the end of the "
                 "range toward its start, one burst in three)\n",
                 static_cast<unsigned long long>(s.bursts_backward),
                 static_cast<unsigned long long>(s.bursts));
     if (s.read_syscalls > 0) {
-        std::printf("  chunk size range     : %zu - %zu bytes\n", s.chunk_min, s.chunk_max);
+        report_print("  chunk size range     : %zu - %zu bytes\n", s.chunk_min, s.chunk_max);
         const double mean = s.syscall_total_ms / static_cast<double>(s.read_syscalls);
-        std::printf("  syscall timing       : min %.3f ms, max %.3f ms, mean %.3f ms\n",
+        report_print("  syscall timing       : min %.3f ms, max %.3f ms, mean %.3f ms\n",
                     s.syscall_min_ms, s.syscall_max_ms, mean);
     } else {
-        std::printf("  chunk size range     : no reads\n");
-        std::printf("  syscall timing       : no reads\n");
+        report_print("  chunk size range     : no reads\n");
+        report_print("  syscall timing       : no reads\n");
     }
-    std::printf("  latency back-off     : %llu back-offs, trigger latency %.3f ms (recent norm "
+    report_print("  latency back-off     : %llu back-offs, trigger latency %.3f ms (recent norm "
                 "%.3f ms; pauses 5-20 ms and a quarter of the burst caps while backing off)\n",
                 static_cast<unsigned long long>(s.backoffs), s.backoff_trigger_ms, norm_ms_);
     if (rate_per_second_ > 0) {
-        std::printf("  read rate             : cap %u read syscalls/s, throttled %llu times, "
+        report_print("  read rate             : cap %u read syscalls/s, throttled %llu times, "
                     "slept %.0f ms total\n",
                     static_cast<unsigned>(rate_per_second_),
                     static_cast<unsigned long long>(s.rate_throttles), s.rate_sleep_ms);
     } else {
-        std::printf("  read rate             : no cap (--rate <n> caps read syscalls per second)\n");
+        report_print("  read rate             : no cap (--rate <n> caps read syscalls per second)\n");
     }
     if (s.pauses > 0) {
-        std::printf("  pause between calls  : min %.0f ms, max %.0f ms (%llu pauses)\n",
+        report_print("  pause between calls  : min %.0f ms, max %.0f ms (%llu pauses)\n",
                     s.pause_min_ms, s.pause_max_ms, static_cast<unsigned long long>(s.pauses));
     } else {
-        std::printf("  pause between calls  : none (no multi-chunk reads)\n");
+        report_print("  pause between calls  : none (no multi-chunk reads)\n");
     }
-    std::printf("  writes               : %llu\n", static_cast<unsigned long long>(s.writes));
-    std::printf("  page protection changes: %llu\n",
+    report_print("  writes               : %llu\n", static_cast<unsigned long long>(s.writes));
+    report_print("  page protection changes: %llu\n",
                 static_cast<unsigned long long>(s.protection_changes));
-    std::printf("  offsets              : %s\n",
+    report_print("  offsets              : %s\n",
                 offsets_source_.empty() ? "none" : offsets_source_.c_str());
-    std::printf("  injection            : %s\n",
+    report_print("  injection            : %s\n",
                 injection_state_.empty() ? "not run" : injection_state_.c_str());
     if (executor_start_ != 0) {
         if (executor_in_module_) {
-            std::printf("  executor start        : 0x%llX inside the module (%s): a jump stub in "
+            report_print("  executor start        : 0x%llX inside the module (%s): a jump stub in "
                         "the client's module jumped to the payload entry at 0x%llX\n",
                         static_cast<unsigned long long>(executor_start_),
                         executor_module_.empty() ? "name unknown" : executor_module_.c_str(),
                         static_cast<unsigned long long>(executor_entry_));
         } else {
-            std::printf("  executor start        : 0x%llX outside the module (started at the "
+            report_print("  executor start        : 0x%llX outside the module (started at the "
                         "payload entry; no stub in the client's module)\n",
                         static_cast<unsigned long long>(executor_start_));
         }
     } else {
-        std::printf("  executor start        : none (the loader stayed external, or injection "
+        report_print("  executor start        : none (the loader stayed external, or injection "
                     "failed)\n");
     }
-    std::printf("  integrity checks     : %s\n",
+    report_print("  integrity checks     : %s\n",
                 integrity_report_.empty()
                     ? "not run (no injection, or it failed before the checks were patched)"
                     : integrity_report_.c_str());
-    std::printf("  injected scripts      : %llu sent, %llu bytes to the client, %llu bytes back, "
+    report_print("  injected scripts      : %llu sent, %llu bytes to the client, %llu bytes back, "
                 "last error: %s\n",
                 static_cast<unsigned long long>(s.scripts_sent),
                 static_cast<unsigned long long>(s.script_bytes_sent),
                 static_cast<unsigned long long>(s.script_bytes_back),
                 injection_last_error_.empty() ? "none" : injection_last_error_.c_str());
     if (client_thread_ != 0) {
-        std::printf("  in-client writes      : %llu writes by the client thread %u (the executor "
-                    "thread inside the client: Part.Position, Part.Size, Part.Color, "
-                    "Humanoid.WalkSpeed and Instance.new)\n",
+        report_print("  in-client writes      : %llu writes by the client thread %u (the executor "
+                    "thread inside the client: Part.Position, Part.Size, Part.Color, Part.Anchored, "
+                    "Humanoid.WalkSpeed, Humanoid.JumpPower, Humanoid.Jump and Instance.new)\n",
                     static_cast<unsigned long long>(in_client_writes_), client_thread_);
     } else {
-        std::printf("  in-client writes      : none (the loader stayed external; the write APIs "
+        report_print("  in-client writes      : none (the loader stayed external; the write APIs "
                     "only warn)\n");
     }
     if (loops_started_ == 0) {
-        std::printf("  in-client loops        : none started (--loop <path> runs one inside the "
+        report_print("  in-client loops        : none started (--loop <path> runs one inside the "
                     "client's executor)\n");
     } else {
-        std::printf("  in-client loops        : %u started, %llu writes by the loop, stopped: %s\n",
+        report_print("  in-client loops        : %u started, %llu writes by the loop, stopped: %s\n",
                     static_cast<unsigned>(loops_started_),
                     static_cast<unsigned long long>(loop_writes_),
                     loop_stopped_ ? "yes" : "no");
     }
     if (in_client_calls_ == 0) {
-        std::printf("  in-client calls        : none (no client method was called in the "
+        report_print("  in-client calls        : none (no client method was called in the "
                     "in-client executor)\n");
     } else {
-        std::printf("  in-client calls        : %u calls by the client thread %u (Instance:Destroy, "
+        report_print("  in-client calls        : %u calls by the client thread %u (Instance:Destroy, "
                     "Humanoid:TakeDamage)\n",
                     static_cast<unsigned>(in_client_calls_), calls_thread_);
     }
-    std::printf("  integrity re-apply     : %s\n",
+    report_print("  integrity re-apply     : %s\n",
                 integrity_reapply_.empty()
                     ? "not run (no injection, or the sites were not patched)"
                     : integrity_reapply_.c_str());
-    std::printf("  disguise             : %s\n",
+    report_print("  disguise             : %s\n",
                 disguise_.empty() ? "none" : disguise_.c_str());
-    std::printf("  anti-tamper markers : %s\n",
+    report_print("  anti-tamper markers : %s\n",
                 markers_report_.empty() ? "unknown (not scanned)" : markers_report_.c_str());
-    std::printf("  scrubbed strings     : %zu literals XORed in the loader's own image\n",
+    report_print("  scrubbed strings     : %zu literals XORed in the loader's own image\n",
                 scrubbed_count());
-    std::printf("  self-check           : at startup: %s; at the report: %s\n",
+    report_print("  self-check           : at startup: %s; at the report: %s\n",
                 self_check_.empty() ? "unknown (not run)" : self_check_.c_str(),
                 self_check_summary(recheck).c_str());
-    std::printf("  client handles       : %s (handle-enumeration scan view)\n",
+    report_print("  client handles       : %s (handle-enumeration scan view)\n",
                 handle_check_summary(handles).c_str());
-    std::printf("  loader path          : 0 user-mode API calls (process list: "
+    report_print("  loader path          : 0 user-mode API calls (process list: "
                 "NtQuerySystemInformation, image path: PEB, version: PE version resource via "
                 "NtOpenFile / NtReadFile)\n");
     if (injected_) {
-        std::printf("  confirmed            : the session was read-only (no write, no "
+        report_print("  confirmed            : the session was read-only (no write, no "
                     "page-protection change); the loader injected through its own handle\n");
     } else {
-        std::printf("  confirmed            : read-only - only NtReadVirtualMemory and "
+        report_print("  confirmed            : read-only - only NtReadVirtualMemory and "
                     "NtQueryInformationProcess were used; no write and no page-protection change\n");
     }
     std::fflush(stdout);

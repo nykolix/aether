@@ -139,7 +139,7 @@ void Dashboard::draw(const DashboardInfo& info, const std::vector<std::string>& 
     if (!GetConsoleScreenBufferInfo(output_, &buffer)) return;
     const int width = static_cast<int>(buffer.srWindow.Right - buffer.srWindow.Left) + 1;
     const int height = static_cast<int>(buffer.srWindow.Bottom - buffer.srWindow.Top) + 1;
-    if (width < 48 || height < 10) return;
+    if (width < 48 || height < 11) return;
 
     // The box-drawing rule between the pane's corners.
     std::string rule;
@@ -173,11 +173,30 @@ void Dashboard::draw(const DashboardInfo& info, const std::vector<std::string>& 
     add_counter("failed", info.failed_reads);
     frame += "\x1B[3;1H\x1B[2K" + pad(counters, width);
 
-    // Rows 4 and height-1: the output pane's borders; rows 5 to height-2: the
-    // pane itself, newest output line at the bottom.
-    frame += "\x1B[4;1H\x1B[2K\u250C" + rule + "\u2510";
+    // Row 4: the in-client activity: writes by the executor's thread, method
+    // calls, whether a loop is running and the integrity bypass re-applies.
+    std::string activity = " in-client: ";
+    activity += std::to_string(static_cast<unsigned long long>(info.in_client_writes)) + " writes";
+    if (info.client_thread != 0) {
+        activity += " (thread " + std::to_string(info.client_thread) + ")";
+    }
+    activity += "  " + std::to_string(info.in_client_calls) + " calls";
+    if (info.loop_running) {
+        activity += "  loop: running";
+    } else if (info.loops_started > 0) {
+        activity += "  loop: not running";
+    } else {
+        activity += "  loop: none";
+    }
+    activity += "  " + std::to_string(static_cast<unsigned long long>(info.integrity_reapplied)) +
+                " bypass re-applies";
+    frame += "\x1B[4;1H\x1B[2K" + pad(activity, width);
 
-    const int inner_rows = height - 6;
+    // Rows 5 and height-1: the output pane's borders; rows 6 to height-2: the
+    // pane itself, newest output line at the bottom.
+    frame += "\x1B[5;1H\x1B[2K\u250C" + rule + "\u2510";
+
+    const int inner_rows = height - 7;
     const int inner_width = width - 4;
     const std::size_t first = lines.size() > static_cast<std::size_t>(inner_rows)
                                   ? lines.size() - static_cast<std::size_t>(inner_rows)
@@ -185,7 +204,7 @@ void Dashboard::draw(const DashboardInfo& info, const std::vector<std::string>& 
     for (int row = 0; row < inner_rows; ++row) {
         const std::size_t index = first + static_cast<std::size_t>(row);
         const std::string content = index < lines.size() ? lines[index] : std::string();
-        frame += "\x1B[" + std::to_string(5 + row) + ";1H\x1B[2K\u2502 " +
+        frame += "\x1B[" + std::to_string(6 + row) + ";1H\x1B[2K\u2502 " +
                  pad(content, inner_width) + " \u2502";
     }
 

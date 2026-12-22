@@ -3,10 +3,11 @@
 // user mode, and after <ntddk.h> in the driver.
 #pragma once
 
-// The device the driver exposes and the DOS name Aether opens.
-#define AETHER_DEVICE_KERNEL_NAME L"\\Device\\AetherHelper"
-#define AETHER_DEVICE_DOS_NAME L"\\DosDevices\\AetherHelper"
-#define AETHER_DEVICE_NAME L"\\\\.\\AetherHelper"
+// The device the driver exposes and the DOS name Aether opens: a neutral name
+// (no "aether" in the object namespace).
+#define AETHER_DEVICE_KERNEL_NAME L"\\Device\\RuntimeBrokerHelper"
+#define AETHER_DEVICE_DOS_NAME L"\\DosDevices\\RuntimeBrokerHelper"
+#define AETHER_DEVICE_NAME L"\\\\.\\RuntimeBrokerHelper"
 
 // Open the client inside the kernel: input { ULONG pid }, no output.
 #define IOCTL_AETHER_OPEN CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)

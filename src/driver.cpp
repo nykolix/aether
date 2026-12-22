@@ -107,7 +107,7 @@ bool KernelHelper::load(const std::wstring& driver_path, std::uint32_t pid, std:
     }
     loaded_ = true;
 
-    const auto opened = sys::open_device(L"\\\\.\\AetherHelper", &device_);
+    const auto opened = sys::open_device(AETHER_DEVICE_NAME, &device_);
     if (opened < 0 || device_ == nullptr) {
         device_ = nullptr;
         report = "could not open the driver's device (" + status_code(opened) + ")";

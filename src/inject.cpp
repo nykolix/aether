@@ -515,6 +515,27 @@ InjectedPayload::~InjectedPayload() {
     remove();
 }
 
+bool InjectedPayload::open_write(std::string& error) {
+    if (handle_ != nullptr) return true;
+    if (pid_ == 0) {
+        error = "the client's pid is not known";
+        return false;
+    }
+    HANDLE handle = nullptr;
+    const auto opened = sys::open_process(pid_, PROCESS_VM_OPERATION | PROCESS_VM_WRITE, &handle);
+    if (opened < 0 || !handle) {
+        error = "could not open a write handle to the client";
+        return false;
+    }
+    handle_ = handle;
+    return true;
+}
+
+void InjectedPayload::close_write() {
+    if (handle_ != nullptr) sys::close(handle_);
+    handle_ = nullptr;
+}
+
 bool InjectedPayload::start(const Process& process, std::string& error) {
     remove();
 
@@ -605,7 +626,15 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
         return false;
     }
 
-    handle_ = handle;
+    // The thread is started: its right (PROCESS_CREATE_THREAD) was only needed
+    // for NtCreateThreadEx, so the handle is closed now. Every write opens a
+    // write-only handle (PROCESS_VM_OPERATION | PROCESS_VM_WRITE) for the
+    // write and closes it right after, so no handle to the client sits in
+    // Aether's handle table between writes and none has the thread right.
+    sys::close(handle);
+    handle_ = nullptr;
+    pid_ = process.pid();
+
     thread_ = thread;
     remote_ = remote;
     image_size_ = image_size;
@@ -644,7 +673,7 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
 bool InjectedPayload::run_script(const Process& process, std::string_view script,
                                  const ExecApi& api, std::string& error) {
     error.clear();
-    if (!ready_ || handle_ == nullptr || mailbox_ == 0) {
+    if (!ready_ || pid_ == 0 || mailbox_ == 0) {
         error = "the executor is not running";
         return false;
     }
@@ -653,7 +682,13 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
     out.loaded = true;
     out.image_path = result_.image_path;
     std::size_t sent = 0;
-    if (!send_exec_script(handle_, mailbox_, script, id, api, false, out, sent, error)) return false;
+    // The script is written through a write handle opened for this write and
+    // closed right after.
+    if (!open_write(error)) return false;
+    const bool sent_ok =
+        send_exec_script(handle_, mailbox_, script, id, api, false, out, sent, error);
+    close_write();
+    if (!sent_ok) return false;
     ++scripts_sent_;
     bytes_sent_ += sent;
 
@@ -697,7 +732,7 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
 bool InjectedPayload::start_loop(std::string_view script, const ExecApi& api,
                                  std::string& error) {
     error.clear();
-    if (!ready_ || handle_ == nullptr || mailbox_ == 0) {
+    if (!ready_ || pid_ == 0 || mailbox_ == 0) {
         error = "the executor is not running";
         return false;
     }
@@ -710,7 +745,12 @@ bool InjectedPayload::start_loop(std::string_view script, const ExecApi& api,
     out.loaded = true;
     out.image_path = result_.image_path;
     std::size_t sent = 0;
-    if (!send_exec_script(handle_, mailbox_, script, id, api, true, out, sent, error)) return false;
+    // The loop is started through a write handle opened for this write and
+    // closed right after.
+    if (!open_write(error)) return false;
+    const bool sent_ok = send_exec_script(handle_, mailbox_, script, id, api, true, out, sent, error);
+    close_write();
+    if (!sent_ok) return false;
     ++scripts_sent_;
     bytes_sent_ += sent;
     ++loops_started_;
@@ -770,13 +810,22 @@ void InjectedPayload::stop_loop() {
 }
 
 void InjectedPayload::poll_integrity(const Process& process) {
-    if (!ready_ || handle_ == nullptr || integrity_.sites_patched == 0) return;
+    if (!ready_ || pid_ == 0 || integrity_.sites_patched == 0) return;
     const std::uint64_t now = GetTickCount64();
     if (now < next_integrity_ms_) return;
     // A new random interval until the next read-back.
     next_integrity_ms_ =
         now + static_cast<std::uint64_t>(stealth::random_between(200u, 1201u));
+    // Read first, without a handle: only a site whose bypass is gone opens a
+    // write handle (closed right after the rewrite).
+    if (!integrity_any_restored(process, integrity_)) return;
+    std::string open_error;
+    if (!open_write(open_error)) {
+        LOG_WARN("integrity checks: %s; the bypass could not be re-applied", open_error.c_str());
+        return;
+    }
     const std::size_t count = reapply_integrity_sites(process, handle_, integrity_);
+    close_write();
     if (count == 0) return;
     writes_ += static_cast<std::uint32_t>(count);  // the re-applies are writes too
     LOG_INFO("integrity checks: re-applied the bypass at %zu site(s) (%llu re-application(s) "
@@ -790,7 +839,7 @@ std::size_t InjectedPayload::integrity_holding(const Process& process) const {
 }
 
 void InjectedPayload::remove() {
-    if (handle_ == nullptr) {
+    if (handle_ == nullptr && pid_ == 0) {
         thread_ = nullptr;
         remote_ = 0;
         image_size_ = 0;
@@ -818,34 +867,48 @@ void InjectedPayload::remove() {
         return;
     }
 
-    bool ended = true;
-    if (mailbox_ != 0) {
-        // Tell the executor's thread to stop: it ends after its loop.
-        write_exec_stop(handle_, mailbox_);
+    // The removal's writes (stop flag, restored bytes, freed pages) go through
+    // a write handle opened for this and closed at the end.
+    std::string open_error;
+    if (!open_write(open_error)) {
+        LOG_WARN("executor: %s; leaving its image at 0x%llX, its start stub and its patched "
+                 "check sites in place",
+                 open_error.c_str(), static_cast<unsigned long long>(remote_));
         if (thread_ != nullptr) {
-            const auto status = sys::wait(thread_, kPayloadWaitMs);
-            ended = static_cast<std::uint32_t>(status) != kStatusTimeout;
-        }
-    }
-    if (thread_ != nullptr) {
-        sys::close(thread_);
-        thread_ = nullptr;
-    }
-    if (ended) {
-        // Put the integrity check sites' own bytes back first, then the bytes
-        // where the start stub was written.
-        restore_integrity_sites(handle_, integrity_);
-        if (stub_address_ != 0) {
-            remove_module_stub(handle_, stub_address_, stub_original_, stub_protect_);
-        }
-        if (mailbox_ != 0) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
-        if (remote_ != 0 && image_size_ != 0) {
-            sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
+            sys::close(thread_);
+            thread_ = nullptr;
         }
     } else {
-        LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX, its start "
-                 "stub and its patched check sites in place",
-                 static_cast<unsigned long long>(remote_));
+        bool ended = true;
+        if (mailbox_ != 0) {
+            // Tell the executor's thread to stop: it ends after its loop.
+            write_exec_stop(handle_, mailbox_);
+            if (thread_ != nullptr) {
+                const auto status = sys::wait(thread_, kPayloadWaitMs);
+                ended = static_cast<std::uint32_t>(status) != kStatusTimeout;
+            }
+        }
+        if (thread_ != nullptr) {
+            sys::close(thread_);
+            thread_ = nullptr;
+        }
+        if (ended) {
+            // Put the integrity check sites' own bytes back first, then the
+            // bytes where the start stub was written.
+            restore_integrity_sites(handle_, integrity_);
+            if (stub_address_ != 0) {
+                remove_module_stub(handle_, stub_address_, stub_original_, stub_protect_);
+            }
+            if (mailbox_ != 0) sys::free_memory(handle_, mailbox_, kMailboxPageSize);
+            if (remote_ != 0 && image_size_ != 0) {
+                sys::free_memory(handle_, remote_, static_cast<std::size_t>(image_size_));
+            }
+        } else {
+            LOG_WARN("executor: its thread did not end, leaving its image at 0x%llX, its start "
+                     "stub and its patched check sites in place",
+                     static_cast<unsigned long long>(remote_));
+        }
+        close_write();
     }
     mailbox_ = 0;
     remote_ = 0;
@@ -870,9 +933,7 @@ void InjectedPayload::remove() {
     loops_started_ = 0;
     loop_active_ = false;
     loop_stopped_ = false;
-
-    sys::close(handle_);
-    handle_ = nullptr;
+    pid_ = 0;
 }
 
 }  // namespace aether

@@ -239,6 +239,16 @@ std::size_t integrity_sites_holding(const Process& process, const IntegrityPatch
     return holding;
 }
 
+bool integrity_any_restored(const Process& process, const IntegrityPatch& patch) {
+    for (const IntegrityPatch::Site& site : patch.sites) {
+        if (!site.patched || site.address == 0) continue;
+        std::uint8_t bytes[kBypassBytes] = {};
+        if (!process.read(site.address, bytes, kBypassBytes)) continue;
+        if (!holds_bypass(bytes)) return true;
+    }
+    return false;
+}
+
 std::string integrity_summary(const IntegrityPatch& patch) {
     if (!patch.scanned) {
         const std::string why = patch.detail.empty()
