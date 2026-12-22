@@ -85,6 +85,9 @@ public:
     // --stealth report shows them.
     std::uint32_t writes() const { return writes_; }
     std::uint32_t client_thread() const { return client_thread_; }
+    // The client method calls the executor's thread made (Destroy, TakeDamage);
+    // the --stealth report shows them and the thread.
+    std::uint32_t calls() const { return calls_; }
 
     // Sends a script to the in-client executor and waits for its answer with the
     // same request id: `out.output` (in result()) gets what it printed, and
@@ -139,6 +142,7 @@ private:
     std::uint64_t bytes_back_ = 0;
     std::uint32_t writes_ = 0;         // writes the executor's thread made
     std::uint32_t client_thread_ = 0;  // the executor thread's id inside the client
+    std::uint32_t calls_ = 0;          // client method calls the executor's thread made
     std::string last_error_;
     std::uint32_t loop_id_ = 0;         // the running loop's request id
     std::size_t loop_printed_ = 0;      // how much of its output was shown

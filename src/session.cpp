@@ -362,6 +362,11 @@ void StealthSession::set_in_client_loops(std::uint32_t loops_started, std::uint6
     loop_stopped_ = stopped;
 }
 
+void StealthSession::set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id) {
+    in_client_calls_ = calls;
+    calls_thread_ = thread_id;
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -896,6 +901,14 @@ void StealthSession::print_report() {
                     static_cast<unsigned>(loops_started_),
                     static_cast<unsigned long long>(loop_writes_),
                     loop_stopped_ ? "yes" : "no");
+    }
+    if (in_client_calls_ == 0) {
+        std::printf("  in-client calls        : none (no client method was called in the "
+                    "in-client executor)\n");
+    } else {
+        std::printf("  in-client calls        : %u calls by the client thread %u (Instance:Destroy, "
+                    "Humanoid:TakeDamage)\n",
+                    static_cast<unsigned>(in_client_calls_), calls_thread_);
     }
     std::printf("  disguise             : %s\n",
                 disguise_.empty() ? "none" : disguise_.c_str());

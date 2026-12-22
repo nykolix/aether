@@ -31,6 +31,16 @@ std::string format_offsets(const Offsets& offsets) {
     add("health", offsets.health);
     add("maxhealth", offsets.max_health);
     add("walkspeed", offsets.walkspeed);
+    // Method RVAs are written when they are known (0 = unknown).
+    auto add_rva = [&](const char* key, std::uintptr_t value) {
+        if (value == 0) return;
+        char part[48];
+        std::snprintf(part, sizeof(part), ",%s=0x%llX", key,
+                      static_cast<unsigned long long>(value));
+        text += part;
+    };
+    add_rva("destroy", offsets.destroy);
+    add_rva("take_damage", offsets.take_damage);
     return text;
 }
 

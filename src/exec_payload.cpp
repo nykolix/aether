@@ -82,6 +82,10 @@ void note_write() {
     if (g_mailbox != nullptr) ++g_mailbox->writes;
 }
 
+void note_call() {
+    if (g_mailbox != nullptr) ++g_mailbox->calls;
+}
+
 // --- instance fields ----------------------------------------------------------
 
 // MSVC x64 std::string: union { char buffer[16]; char* pointer; }, then size and
@@ -408,6 +412,76 @@ int x_newindex(lua_State* L) {
     return 0;
 }
 
+// Calls a client method on this thread inside the client: the instance is the
+// first argument (rcx), with no other argument (Destroy) or one number
+// (TakeDamage, passed as a double). The method addresses and calling
+// conventions are placeholders like the offsets.
+bool call_method0(std::uintptr_t function, std::uintptr_t instance) {
+    if (function == 0 || instance == 0) return false;
+    __try {
+        reinterpret_cast<void(__fastcall*)(void*)>(function)(reinterpret_cast<void*>(instance));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
+bool call_method1(std::uintptr_t function, std::uintptr_t instance, double argument) {
+    if (function == 0 || instance == 0) return false;
+    __try {
+        reinterpret_cast<void(__fastcall*)(void*, double)>(function)(
+            reinterpret_cast<void*>(instance), argument);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+}
+
+// part:Destroy(): a method whose offset is unknown raises a clear Lua error
+// instead of guessing.
+int x_destroy(lua_State* L) {
+    InstanceRef* ref = check_instance(L, 1);
+    if (ref == nullptr) {
+        luaL_error(L, "Destroy needs an instance");
+        return 0;
+    }
+    if (api().destroy == 0) {
+        luaL_error(L, "Destroy: the method offset is not known (no signature matched)");
+        return 0;
+    }
+    if (!call_method0(static_cast<std::uintptr_t>(api().destroy), ref->address)) {
+        luaL_error(L, "Destroy: the client method failed");
+        return 0;
+    }
+    note_call();
+    return 0;
+}
+
+// humanoid:TakeDamage(n): the number goes as the second argument after the
+// instance.
+int x_take_damage(lua_State* L) {
+    InstanceRef* ref = check_instance(L, 1);
+    if (ref == nullptr) {
+        luaL_error(L, "TakeDamage needs an instance");
+        return 0;
+    }
+    if (api().take_damage == 0) {
+        luaL_error(L, "TakeDamage: the method offset is not known (no signature matches)");
+        return 0;
+    }
+    if (lua_type(L, 2) != LUA_TNUMBER) {
+        luaL_error(L, "TakeDamage needs a number");
+        return 0;
+    }
+    const double damage = lua_tonumber(L, 2);
+    if (!call_method1(static_cast<std::uintptr_t>(api().take_damage), ref->address, damage)) {
+        luaL_error(L, "TakeDamage: the client method failed");
+        return 0;
+    }
+    note_call();
+    return 0;
+}
+
 int x_get_children(lua_State* L) {
     InstanceRef* ref = check_instance(L, 1);
     lua_createtable(L, 0, 0);
@@ -680,7 +754,7 @@ void refresh_roots() {
 void register_instance_type(lua_State* L) {
     luaL_newmetatable(L, kInstanceMeta);
 
-    lua_createtable(L, 0, 6);
+    lua_createtable(L, 0, 8);
     lua_pushcclosure(L, x_get_children, nullptr, 0);
     lua_setfield(L, -2, "GetChildren");
     lua_pushcclosure(L, x_find_first_child, nullptr, 0);
@@ -693,6 +767,10 @@ void register_instance_type(lua_State* L) {
     lua_setfield(L, -2, "IsA");
     lua_pushcclosure(L, x_get_service, nullptr, 0);
     lua_setfield(L, -2, "GetService");
+    lua_pushcclosure(L, x_destroy, nullptr, 0);
+    lua_setfield(L, -2, "Destroy");
+    lua_pushcclosure(L, x_take_damage, nullptr, 0);
+    lua_setfield(L, -2, "TakeDamage");
 
     lua_pushcclosure(L, x_index, nullptr, 1);  // upvalue: the methods table
     lua_setfield(L, -2, "__index");

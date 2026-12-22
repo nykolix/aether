@@ -312,8 +312,8 @@ std::uint32_t section_protection(std::uint32_t characteristics) {
 
 }  // namespace
 
-ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t data_model,
-                      std::uintptr_t workspace) {
+ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t module_base,
+                      std::uintptr_t data_model, std::uintptr_t workspace) {
     ExecApi api;
     api.datamodel = data_model;
     api.workspace = workspace;
@@ -327,6 +327,10 @@ ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t data_model,
     api.health = offsets.health;
     api.max_health = offsets.max_health;
     api.walkspeed = offsets.walkspeed;
+    // The client's methods are RVAs from its module base, found by the
+    // signature scan; 0 when no signature matched.
+    if (offsets.destroy != 0) api.destroy = module_base + offsets.destroy;
+    if (offsets.take_damage != 0) api.take_damage = module_base + offsets.take_damage;
     return api;
 }
 
@@ -487,6 +491,7 @@ bool read_exec_mailbox(const Process& process, std::uintptr_t mailbox, ExecResul
     if (header.magic != ExecHeader::kMagic) return false;
     out.writes = header.writes;
     out.thread_id = header.thread_id;
+    out.calls = header.calls;
     if (header.failed != 0) {
         finished = true;
         out.test_ran = false;
@@ -596,6 +601,7 @@ bool poll_exec_script(const Process& process, std::uintptr_t mailbox, std::uint3
     if (header.magic != ExecHeader::kMagic) return false;
     out.writes = header.writes;
     out.thread_id = header.thread_id;
+    out.calls = header.calls;
     if (header.request_id != request_id) return true;  // not our answer (yet)
 
     if (header.failed != 0) {
@@ -653,6 +659,7 @@ bool poll_exec_loop(const Process& process, std::uintptr_t mailbox, std::uint32_
     if (header.magic != ExecHeader::kMagic) return false;
     out.writes = header.writes;
     out.thread_id = header.thread_id;
+    out.calls = header.calls;
     out.error.clear();
     out.output.clear();
     if (header.request_id != request_id) return true;

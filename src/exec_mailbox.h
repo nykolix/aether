@@ -23,8 +23,10 @@
 #define AETHER_EXEC_MAX_SCRIPT 12287u
 
 // The write API's offsets and root instances: the instance fields and property
-// offsets (relative to an instance pointer, -1 when unknown) and the DataModel
-// and Workspace addresses. Aether fills this before it writes a request id.
+// offsets (relative to an instance pointer, -1 when unknown), the DataModel
+// and Workspace addresses and the client's method addresses Instance:Destroy and
+// Humanoid:TakeDamage (0 when unknown, found by the signature scan). Aether
+// fills this before it writes a request id.
 typedef struct _AETHER_EXEC_API {
     uint64_t datamodel;   // 0x00  the DataModel instance address (0: none)
     uint64_t workspace;   // 0x08  the Workspace instance address (0: none)
@@ -38,6 +40,8 @@ typedef struct _AETHER_EXEC_API {
     int64_t health;       // 0x48
     int64_t max_health;   // 0x50
     int64_t walkspeed;    // 0x58
+    uint64_t destroy;      // 0x60  the client's Instance:Destroy (0: unknown)
+    uint64_t take_damage;  // 0x68  the client's Humanoid:TakeDamage (0: unknown)
 } AETHER_EXEC_API;
 
 typedef struct _AETHER_EXEC_MAILBOX {
@@ -51,9 +55,10 @@ typedef struct _AETHER_EXEC_MAILBOX {
     uint32_t script_length;  // 0x1C  bytes of script to run
     uint32_t writes;         // 0x20  writes the executor's thread made (properties, Instance.new)
     uint32_t thread_id;      // 0x24  the executor thread's id inside the client
-    char error[256];         // 0x28  why the script or the executor failed
-    char output[1024];       // 0x128 what the script printed
-    char script[12288];      // 0x528 the script to run (NUL padded)
+    uint32_t calls;          // 0x28  client method calls the executor's thread made
+    char error[256];         // 0x2C  why the script or the executor failed
+    char output[1024];       // 0x12C what the script printed
+    char script[12288];      // 0x52C the script to run (NUL padded)
     AETHER_EXEC_API api;     // the write API's offsets and root instances
     uint32_t loop;           // 1 when the request keeps running as a background loop
 } AETHER_EXEC_MAILBOX;

@@ -24,6 +24,11 @@ struct Offsets {
     std::ptrdiff_t max_health = -1;  // Humanoid.MaxHealth (one float)
     std::ptrdiff_t walkspeed = -1;   // Humanoid.WalkSpeed (one float)
 
+    // Method RVAs from the module base, found by the signature scan (0 when no
+    // signature matched): a native call with the instance as its first argument.
+    std::uintptr_t destroy = 0;      // the client's Instance:Destroy
+    std::uintptr_t take_damage = 0;  // the client's Humanoid:TakeDamage
+
     bool complete() const {
         return name >= 0 && parent >= 0 && children >= 0 && class_name >= 0 &&
                datamodel_global != 0;
@@ -94,10 +99,13 @@ public:
     const Process& process() const { return *process_; }
     // The offsets this game was attached with.
     const Offsets& offsets() const { return offsets_; }
+    // The client module's base (the method RVAs are from it).
+    std::uintptr_t module_base() const { return module_base_; }
 
 private:
     const Process* process_ = nullptr;
     Offsets offsets_{};
+    std::uintptr_t module_base_ = 0;
     std::uintptr_t data_model_ = 0;
 };
 

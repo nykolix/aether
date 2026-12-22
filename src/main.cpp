@@ -357,6 +357,7 @@ int wmain(int argc, wchar_t** argv) {
         if (options.stealth) {
             process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
                                          payload.loop_stopped());
+            process.set_in_client_calls(payload.calls(), payload.client_thread());
         }
         payload.remove();   // remove the payload before the loader exits
         if (options.stealth) process.print_report();
@@ -457,6 +458,7 @@ int wmain(int argc, wchar_t** argv) {
                 process.set_integrity_report(
                     aether::integrity_summary(payload.integrity()));
                 process.set_in_client_writes(payload.writes(), payload.client_thread());
+                process.set_in_client_calls(payload.calls(), payload.client_thread());
             } else {
                 LOG_ERR("injection failed: %s", payload_error.c_str());
                 payload.remove();
@@ -565,9 +567,9 @@ int wmain(int argc, wchar_t** argv) {
     // The write API's offsets and roots for the in-client executor: they go to
     // the executor with each script, so the Lua API inside the client finds the
     // game and writes the properties from the thread inside the client.
-    const aether::ExecApi exec_api =
-        aether::make_exec_api(offsets, game.data_model(),
-                              game.find_first_child(game.data_model(), "Workspace", 1));
+    const aether::ExecApi exec_api = aether::make_exec_api(
+        offsets, module.base, game.data_model(),
+        game.find_first_child(game.data_model(), "Workspace", 1));
 
     if (options.dump) {
         dump_tree(game);
@@ -639,6 +641,7 @@ int wmain(int argc, wchar_t** argv) {
             process.set_injected_traffic(payload.scripts_sent(), payload.bytes_sent(),
                                          payload.bytes_back(), payload.last_error());
             process.set_in_client_writes(payload.writes(), payload.client_thread());
+            process.set_in_client_calls(payload.calls(), payload.client_thread());
             if (!ok) {
                 LOG_ERR("%s: %s", name.c_str(), run_error.c_str());
             } else if (!payload.result().output.empty()) {
@@ -715,6 +718,7 @@ int wmain(int argc, wchar_t** argv) {
         process.set_in_client_writes(payload.writes(), payload.client_thread());
         process.set_in_client_loops(payload.loops_started(), payload.loop_writes(),
                                      payload.loop_stopped());
+        process.set_in_client_calls(payload.calls(), payload.client_thread());
         if (finished) {
             if (!loop_error.empty()) {
                 if (dashboard_open) aether::record_output("loop: " + loop_error);

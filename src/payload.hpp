@@ -10,7 +10,7 @@
 namespace aether {
 
 // The mailbox header the executor writes into, read back in one small read: the
-// first 40 bytes of AETHER_EXEC_MAILBOX (src/exec_mailbox.h).
+// first 44 bytes of AETHER_EXEC_MAILBOX (src/exec_mailbox.h).
 struct ExecHeader {
     std::uint32_t magic = 0;
     std::uint32_t loaded = 0;
@@ -22,13 +22,15 @@ struct ExecHeader {
     std::uint32_t script_length = 0;
     std::uint32_t writes = 0;     // writes the executor's thread made
     std::uint32_t thread_id = 0;  // the executor thread's id inside the client
+    std::uint32_t calls = 0;      // client method calls the executor's thread made
 
     static constexpr std::uint32_t kMagic = AETHER_EXEC_MAILBOX_MAGIC;
 };
-static_assert(sizeof(ExecHeader) == 40, "exec mailbox header layout");
+static_assert(sizeof(ExecHeader) == 44, "exec mailbox header layout");
 
 // The write API's offsets and root instances the in-client Lua API uses: the
-// same layout as AETHER_EXEC_API (src/exec_mailbox.h). An unknown offset is -1.
+// same layout as AETHER_EXEC_API (src/exec_mailbox.h). An unknown offset is
+// -1; an unknown address (method, DataModel or Workspace) is 0.
 struct ExecApi {
     std::uint64_t datamodel = 0;
     std::uint64_t workspace = 0;
@@ -42,13 +44,16 @@ struct ExecApi {
     std::int64_t health = -1;
     std::int64_t max_health = -1;
     std::int64_t walkspeed = -1;
+    std::uint64_t destroy = 0;      // the client's Instance:Destroy
+    std::uint64_t take_damage = 0;  // the client's Humanoid:TakeDamage
 };
 static_assert(sizeof(ExecApi) == sizeof(AETHER_EXEC_API), "exec write API layout");
 
-// The write API for the in-client executor from the game it read: the offsets
-// and the DataModel and Workspace addresses.
-ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t data_model,
-                      std::uintptr_t workspace);
+// The write API for the in-client executor from the game it read: the offsets,
+// the module base (for the client's method addresses), the DataModel and
+// Workspace addresses.
+ExecApi make_exec_api(const Offsets& offsets, std::uintptr_t module_base,
+                      std::uintptr_t data_model, std::uintptr_t workspace);
 
 // The mailbox layout as Aether sees it (the same as AETHER_EXEC_MAILBOX): the
 // header above, then error[256], output[1024], script[12288] and the write
@@ -89,6 +94,7 @@ struct ExecResult {
     std::size_t head_bytes = 0;
     std::uint32_t writes = 0;     // writes the executor's thread made
     std::uint32_t thread_id = 0;  // the executor thread's id inside the client
+    std::uint32_t calls = 0;      // client method calls the executor's thread made
 };
 
 // Reads the executor image: aether-exec.dll next to aether.exe, a

@@ -143,6 +143,9 @@ public:
     // The background loops started in the client, the writes the loop made and
     // whether it was stopped; the report shows them.
     void set_in_client_loops(std::uint32_t loops_started, std::uint64_t writes, bool stopped);
+    // The client method calls the in-client executor's thread made (Destroy,
+    // TakeDamage) and that thread's id; the report shows them.
+    void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id);
 
     // Reads memory. Every region the range touches is queried first: a free,
     // reserved, guard or no-access region makes the read fail before any read
@@ -228,6 +231,8 @@ private:
     std::uint32_t loops_started_ = 0;     // background loops started in the client
     std::uint64_t loop_writes_ = 0;       // writes the loop made
     bool loop_stopped_ = false;           // the loop was stopped by the loader
+    std::uint32_t in_client_calls_ = 0;   // client method calls made in the executor
+    std::uint32_t calls_thread_ = 0;      // the thread that made them
     bool injected_ = false;
     std::vector<DecoyRegion> decoy_regions_;
     bool decoy_regions_ready_ = false;

@@ -133,11 +133,13 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   instance API (instance proxies that read and write the client's own memory
   directly from this thread: `Name`, `ClassName`, `Parent`, `Position`,
   `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`, `GetChildren`,
-  `FindFirstChild`, `WaitForChild`, `GetFullName`, `IsA`, `GetService`, and
-  the write side - assigning `Position`, `Size` (three numbers), `Color`
-  (three numbers) or `WalkSpeed` (one number), and `Instance.new`), writes its
-  thread id and a count of the writes it made into the mailbox header, then
-  loops on the mailbox's request id: a new id runs its script in a coroutine
+  `FindFirstChild`, `WaitForChild`, `GetFullName`, `IsA`, `GetService`, `Destroy`
+  and `TakeDamage`, and the write side - assigning `Position`, `Size` (three
+  numbers), `Color` (three numbers) or `WalkSpeed` (one number), and
+  `Instance.new`), writes its thread id, a count of the writes it made and a
+  count of the client method calls it made (`Destroy`, `TakeDamage`) into the
+  mailbox header, then loops on the mailbox's request id: a new id runs its
+  script in a coroutine
   (so `task.wait` yields and resumes after the wait), writes the prints with
   the same id in `request_state` done, or the error with it failed; a request
   with the loop flag (the `loop` field Aether writes before the request id) runs
@@ -151,7 +153,7 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   the offsets, which are in the `--offsets` form
   (`name=0x...,parent=0x...,children=0x...,class=0x...,datamodel=0x...`, plus any
   known property keys `position`, `size`, `color`, `health`, `maxhealth`,
-  `walkspeed`). It is
+  `walkspeed`, and the method RVAs `destroy`, `take_damage`). It is
   loaded before the signature scan, and `--discover --save` writes the client
   version and what the signatures found, so a client version found once needs no
   scan on later runs. A profile whose version line does not match the running
@@ -240,7 +242,11 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   (`discover_offsets`, printed by `--discover`): each signature matches an
   instruction that reads a field, and the field offset (or the DataModel global's
   RVA, from a rip-relative displacement) is read out of the match; the
-  per-version table is only the fallback. Child pointers are independent, so a
+  per-version table is only the fallback. The client's method addresses
+  (`destroy` for Instance:Destroy, `take_damage` for Humanoid:TakeDamage) are
+  the RVAs whose rip-relative displacement points at a matched `call`
+  instruction (placeholder signatures like the others; a zero means no signature
+  matched). Child pointers are independent, so a
   child list is read one pointer at a time in a random order instead of one
   linear sweep (on a backward burst the random order is walked from the last
   entry toward the first).
@@ -249,12 +255,13 @@ in its own copy of Luau, the Lua dialect Roblox uses.
 - `src/api.cpp` - `game`, `workspace`, instance proxies (`Name`, `ClassName`,
   `Parent`, `Position`, `Size`, `Color`, `Health`, `MaxHealth`, `WalkSpeed`,
   `GetChildren`, `GetDescendants`, `FindFirstChild`, `WaitForChild`,
-  `GetFullName`, `IsA`, `IsDescendantOf`, `GetService`, `HttpGet`),
-  `task.wait/spawn/defer/delay`, `print`, `warn`, `typeof`, `http_request`,
-  `tick`, `time`, `wait`, `spawn`, `delay`. This is the loader's own Lua host:
-  it is external and read-only, so the write APIs there (`Part.Position =`,
-  `Part.Size =`, `Part.Color =`, `Humanoid.WalkSpeed =` and `Instance.new`) only
-  warn that the loader is external - the writes are made by the in-client
+  `GetFullName`, `IsA`, `IsDescendantOf`, `GetService`, `HttpGet`, `Destroy`,
+  `TakeDamage`), `task.wait/spawn/defer/delay`, `print`, `warn`, `typeof`,
+  `http_request`, `tick`, `time`, `wait`, `spawn`, `delay`. This is the loader's
+  own Lua host: it is external and read-only, so the write APIs there
+  (`Part.Position =`, `Part.Size =`, `Part.Color =`, `Humanoid.WalkSpeed =`,
+  `Instance.new`) and the client method calls (`Destroy`, `TakeDamage`) only
+  warn that the loader is external - they are done by the in-client
   executor's thread when the executor is running.
 - `src/http.cpp` - WinHTTP client (GET/POST, headers, body, timeouts).
 - `src/stealth.cpp` - seeded RNG (clock, cycle counter and a stack address; no
@@ -553,6 +560,20 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     loop's thread running in the client (it polls the mailbox page as long as
     the client lives). Without a running executor the loop runs in the loader's
     own Lua host (Esc stops it) and is not counted in the report's loops.
+31. **Method calls are native calls at placeholder addresses.** `Destroy` and
+    `TakeDamage` call the client's function straight from the executor's thread
+    (rcx = the instance; `TakeDamage` also passes its number as a double, a
+    placeholder calling convention like the method RVAs), not through the
+    client's own Lua VM or its script context: no error handling, thread state
+    or scheduler the client expects is set up, an exception in the method is
+    swallowed and raised as a Luau error (`the client method failed`), and a
+    wrong method address or convention corrupts the client rather than being
+    caught. The `destroy` and `take_damage` signatures and call sites are
+    placeholders that need confirming by disassembly; when neither matched, the
+    offsets are 0 and the methods raise `the method offset is not known`. The
+    calls are only counted for the `--stealth` report (`in-client calls`:
+    count and the executor thread's id), which is Aether's own count, not the
+    client's.
 
 ## Build
 
@@ -686,6 +707,17 @@ its own, and its error is reported once). Without a running executor the loop
 runs as a task in the loader's own Lua host instead (Esc stops it). The
 `--stealth` report's `in-client loops` line shows how many loops were started,
 the writes the loop made and whether it was stopped.
+
+In-client method calls work the same way: `part:Destroy()` and
+`humanoid:TakeDamage(n)` call the client's own method from the in-client
+executor's thread, passing the instance as the first argument (the method
+addresses come from the signature scan - the `destroy` and `take_damage` RVAs
+in the offsets, profile and `--offsets`; `TakeDamage` gets the number as its
+second argument). Each call is counted, the `--stealth` report's `in-client
+calls` line shows how many calls were made and which client thread made them,
+and a method whose offset is unknown (0) raises a Luau error instead of
+guessing. On the read-only path (no executor) the same calls only warn that the
+loader is external.
 
 `--inject-force` injects even when the check finds something detectable: it logs
 what was found (a guard module, a thread outside the modules, guard pages, a

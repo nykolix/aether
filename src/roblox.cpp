@@ -60,6 +60,11 @@ constexpr SignatureSpec kSignatures[] = {
     {"maxhealth", "F3 0F 10 81 ? ? ? ? F3 0F 5E", 4, 4, false},
     // Humanoid.WalkSpeed: movss xmm0, [rcx+disp32]; ...
     {"walkspeed", "F3 0F 10 81 ? ? ? ? F3 0F 59", 4, 4, false},
+    // Instance:Destroy: call rel32 to the client's method (placeholders; the
+    // displacement sits at the end, so the match's end is the call's end).
+    {"destroy", "48 8B C8 E8 ? ? ? ?", 4, 4, true},
+    // Humanoid:TakeDamage: call rel32 to the client's method (placeholders).
+    {"take_damage", "F3 0F 10 4C 24 E8 ? ? ? ?", 6, 4, true},
 };
 
 }  // namespace
@@ -108,6 +113,8 @@ bool parse_offsets(std::string_view spec, Offsets& out) {
             out.max_health = static_cast<std::ptrdiff_t>(number);
         else if (key == "walkspeed" || key == "walk_speed")
             out.walkspeed = static_cast<std::ptrdiff_t>(number);
+        else if (key == "destroy") out.destroy = number;
+        else if (key == "take_damage" || key == "takedamage") out.take_damage = number;
         else return false;
 
         if (comma == std::string_view::npos) break;
@@ -192,6 +199,10 @@ bool discover_offsets(const Process& process, std::uintptr_t module_base, std::s
             out.offsets.max_health = static_cast<std::ptrdiff_t>(stored);
         } else if (spec.field == "walkspeed") {
             out.offsets.walkspeed = static_cast<std::ptrdiff_t>(stored);
+        } else if (spec.field == "destroy") {
+            out.offsets.destroy = static_cast<std::uintptr_t>(stored);
+        } else if (spec.field == "take_damage") {
+            out.offsets.take_damage = static_cast<std::uintptr_t>(stored);
         } else {
             field.matched = false;
             out.fields.push_back(field);
@@ -236,7 +247,8 @@ void print_discovery(const Discovery& discovery, std::uintptr_t module_base) {
         }
     }
     std::printf("  offsets  name=%s parent=%s children=%s class=%s datamodel=%s "
-                "position=%s size=%s color=%s health=%s maxhealth=%s walkspeed=%s\n",
+                "position=%s size=%s color=%s health=%s maxhealth=%s walkspeed=%s "
+                "destroy=%s take_damage=%s\n",
                 offset_text(discovery.offsets.name).c_str(),
                 offset_text(discovery.offsets.parent).c_str(),
                 offset_text(discovery.offsets.children).c_str(),
@@ -247,7 +259,9 @@ void print_discovery(const Discovery& discovery, std::uintptr_t module_base) {
                 offset_text(discovery.offsets.color).c_str(),
                 offset_text(discovery.offsets.health).c_str(),
                 offset_text(discovery.offsets.max_health).c_str(),
-                offset_text(discovery.offsets.walkspeed).c_str());
+                offset_text(discovery.offsets.walkspeed).c_str(),
+                rva_text(discovery.offsets.destroy).c_str(),
+                rva_text(discovery.offsets.take_damage).c_str());
     std::fflush(stdout);
 }
 
@@ -259,6 +273,7 @@ bool Game::attach(const Process& process, std::uintptr_t module_base, const Offs
     }
     process_ = &process;
     offsets_ = offsets;
+    module_base_ = module_base;
     data_model_ = 0;
 
     std::uintptr_t data_model = 0;

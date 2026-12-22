@@ -82,6 +82,11 @@ public:
                               bool stopped) const {
         session_.set_in_client_loops(loops_started, writes, stopped);
     }
+    // The client method calls the in-client executor's thread made and its id;
+    // the --stealth report shows them.
+    void set_in_client_calls(std::uint32_t calls, std::uint32_t thread_id) const {
+        session_.set_in_client_calls(calls, thread_id);
+    }
 
     // For the dashboard: the session's counters and its state lines.
     const StealthSession::Stats& stats() const { return session_.stats(); }

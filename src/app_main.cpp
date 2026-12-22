@@ -250,11 +250,12 @@ void run_worker(std::string source) {
             // script, so its Lua API writes the properties from inside the
             // client.
             const aether::ExecApi exec_api = aether::make_exec_api(
-                g_game->offsets(), g_game->data_model(),
+                g_game->offsets(), g_game->module_base(), g_game->data_model(),
                 g_game->find_first_child(g_game->data_model(), "Workspace", 1));
             std::string run_error;
             const bool ok = g_payload->run_script(*g_process, source, exec_api, run_error);
             g_process->set_in_client_writes(g_payload->writes(), g_payload->client_thread());
+            g_process->set_in_client_calls(g_payload->calls(), g_payload->client_thread());
             const std::string& printed = g_payload->result().output;
             std::size_t start = 0;
             while (start < printed.size()) {

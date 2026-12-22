@@ -455,6 +455,21 @@ int l_http_request(lua_State* L) {
     return 1;
 }
 
+// The method side in the loader's own Lua host: the loader is external
+// (read-only), so client method calls only warn - they are called on the
+// in-client executor's thread when the executor is running.
+int l_destroy(lua_State* L) {
+    LOG_WARN("Destroy: the loader is external (read-only); client method calls need the "
+             "in-client executor");
+    return 0;
+}
+
+int l_take_damage(lua_State* L) {
+    LOG_WARN("TakeDamage: the loader is external (read-only); client method calls need the "
+             "in-client executor");
+    return 0;
+}
+
 int l_instance_new(lua_State* L) {
     LOG_WARN("Instance.new: the loader is external (read-only); creating instances needs the "
              "in-client executor");
@@ -467,7 +482,7 @@ int l_instance_new(lua_State* L) {
 void register_instance_type(lua_State* L) {
     luaL_newmetatable(L, kInstanceMeta);
 
-    lua_createtable(L, 0, 12);
+    lua_createtable(L, 0, 10);
     lua_pushcclosure(L, l_get_children, nullptr, 0);
     lua_setfield(L, -2, "GetChildren");
     lua_pushcclosure(L, l_get_descendants, nullptr, 0);
@@ -486,6 +501,10 @@ void register_instance_type(lua_State* L) {
     lua_setfield(L, -2, "GetService");
     lua_pushcclosure(L, l_http_get, nullptr, 0);
     lua_setfield(L, -2, "HttpGet");
+    lua_pushcclosure(L, l_destroy, nullptr, 0);
+    lua_setfield(L, -2, "Destroy");
+    lua_pushcclosure(L, l_take_damage, nullptr, 0);
+    lua_setfield(L, -2, "TakeDamage");
 
     lua_pushcclosure(L, l_instance_index, nullptr, 1);  // upvalue: the methods table
     lua_setfield(L, -2, "__index");

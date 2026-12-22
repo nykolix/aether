@@ -627,6 +627,7 @@ bool InjectedPayload::start(const Process& process, std::string& error) {
         if (read_exec_mailbox(process, mailbox_, result_, finished)) {
             if (result_.thread_id != 0) client_thread_ = result_.thread_id;
             writes_ = result_.writes;
+            if (result_.calls > calls_) calls_ = result_.calls;
             if (finished) {
                 ready_ = result_.test_ran;
                 if (!result_.test_ran) error = result_.error;
@@ -666,6 +667,7 @@ bool InjectedPayload::run_script(const Process& process, std::string_view script
             bytes_back_ += received;
             if (out.thread_id != 0) client_thread_ = out.thread_id;
             if (out.writes > writes_) writes_ = out.writes;
+            if (out.calls > calls_) calls_ = out.calls;
             if (finished) {
                 answered = true;
                 break;
@@ -738,6 +740,7 @@ bool InjectedPayload::poll_loop(const Process& process, std::string& printed,
         loop_writes_ = out.writes - loop_base_writes_;
     }
     if (out.writes > writes_) writes_ = out.writes;
+    if (out.calls > calls_) calls_ = out.calls;
     writes = loop_writes_;
     if (out.output.size() > loop_printed_) {
         printed = out.output.substr(loop_printed_);
@@ -779,6 +782,7 @@ void InjectedPayload::remove() {
         integrity_ = {};
         writes_ = 0;
         client_thread_ = 0;
+        calls_ = 0;
         loop_id_ = 0;
         loop_printed_ = 0;
         loop_base_writes_ = 0;
@@ -832,6 +836,7 @@ void InjectedPayload::remove() {
     integrity_ = {};
     writes_ = 0;
     client_thread_ = 0;
+    calls_ = 0;
     loop_id_ = 0;
     loop_printed_ = 0;
     loop_base_writes_ = 0;
