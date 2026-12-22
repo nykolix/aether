@@ -353,6 +353,12 @@ int wmain(int argc, wchar_t** argv) {
     if (!reexec_report.empty()) {
         LOG_WARN("reexec: %s", reexec_report.c_str());
     }
+    // A loader started from a neutral-named copy removes the other stale
+    // copies left in the temp folder; the reexec report says how many were
+    // removed (a failed delete is logged).
+    std::string cleanup_report;
+    aether::remove_stale_copies(cleanup_report);
+    if (!cleanup_report.empty()) LOG_INFO("reexec: %s", cleanup_report.c_str());
 
     // --report <path>: the --stealth report lines also go to this file, with a
     // timestamp and flushed per line; the report still goes to the console.

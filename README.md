@@ -228,7 +228,12 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   deleted first (`DeleteFileW`) and copied again, a copy that is still running
   refuses the delete and the next name is tried, and the report says whether a
   stale copy was replaced; when the copy or the start fails, it is logged and
-  the run goes on from the original file.
+  the run goes on from the original file. A loader started from a neutral-named
+  copy in the temp folder removes the other `RuntimeBroker<N>.exe` copies left
+  there by earlier runs (`DeleteFileW`, skipping the file it is running from and
+  a copy that is still running), so old copies do not pile up for a folder scan
+  to find; the reexec report says how many were removed and a failed delete is
+  logged.
 - `src/driver.cpp` - the kernel helper driver (`--driver <path>`): registers the
   `.sys` file as a demand-start service under a neutral name
   (`RuntimeBrokerHelper`, `ImagePath` `\??\<full path>`), loads it on demand with
@@ -870,6 +875,18 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     is freed as it was; the report's `mailbox` line says whether the final wipe
     ran, failed, or did not run (its thread did not end, or no mailbox was
     mapped), and the clears before it are still counted as before.
+47. **The stale-copy cleanup only deletes the nine names, from the temp folder.**
+    When this process is running from one of the `RuntimeBroker.exe` ...
+    `RuntimeBroker9.exe` names inside the temp folder, the other eight names are
+    deleted if they exist (`DeleteFileW`): a copy that is still running refuses
+    the delete and is skipped (that failed delete is logged), the file this
+    process runs from is never touched, and a name that does not exist is not
+    logged. Only the nine neutral names are looked at (another file in the temp
+    folder, or a copy under another name, stays), a delete is a visible file
+    operation, and the reexec report says how many were removed (or that none
+    were left) only when the loader is running from a neutral-named copy in the
+    temp folder; a loader started from its own name does no cleanup at startup
+    (it makes a copy instead, and the copy cleans up when it starts).
 
 ## Build
 

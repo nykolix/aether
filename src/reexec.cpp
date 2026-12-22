@@ -59,6 +59,30 @@ bool contains_ci(const std::string& text, const char* needle) {
     return false;
 }
 
+std::wstring file_name_of(const std::wstring& path) {
+    const std::size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+bool is_neutral_file_name(const std::wstring& file) {
+    for (const wchar_t* name : kNeutralNames) {
+        if (file == name) return true;
+    }
+    return false;
+}
+
+bool starts_with_ci(const std::wstring& text, const std::wstring& prefix) {
+    if (text.size() < prefix.size()) return false;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        wchar_t a = text[i];
+        wchar_t b = prefix[i];
+        if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a - L'A' + L'a');
+        if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b - L'A' + L'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 std::wstring running_file() {
@@ -78,10 +102,50 @@ std::wstring running_file() {
 
 bool is_telltale_file_name(const std::wstring& name) {
     // Only the file name, not the folders around it.
-    const std::size_t slash = name.find_last_of(L"\\/");
-    const std::wstring file = slash == std::wstring::npos ? name : name.substr(slash + 1);
+    const std::wstring file = file_name_of(name);
     const std::string text = wide_to_utf8(file);
     return contains_ci(text, "aether") || contains_ci(text, "executor");
+}
+
+std::size_t remove_stale_copies(std::string& report) {
+    report.clear();
+    const std::wstring source = running_file();
+    if (source.empty()) return 0;
+    const std::wstring file = file_name_of(source);
+    if (!is_neutral_file_name(file)) return 0;  // not a neutral-named copy
+
+    wchar_t temp[kMaxPath] = {};
+    const DWORD temp_length = GetTempPathW(kMaxPath, temp);
+    if (temp_length == 0 || temp_length >= kMaxPath) return 0;
+    const std::wstring folder(temp, temp_length);
+    // Only a copy running from the temp folder removes the other copies there.
+    if (!starts_with_ci(source, folder)) return 0;
+
+    std::size_t removed = 0;
+    for (const wchar_t* name : kNeutralNames) {
+        if (file == name) continue;  // the file this process is running from
+        const std::wstring candidate = folder + name;
+        if (!DeleteFileW(candidate.c_str())) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
+            // A copy that is still running refuses the delete (the file is in
+            // use); it is skipped and the failed delete is logged.
+            LOG_WARN("reexec: could not delete the stale copy \"%s\" (error %lu)",
+                     wide_to_utf8(candidate).c_str(),
+                     static_cast<unsigned long>(error));
+            continue;
+        }
+        ++removed;
+    }
+    if (removed == 0) {
+        report = "no stale neutral copies were left in the temp folder (kept \"" +
+                 wide_to_utf8(file) + "\", the file this loader is running from)";
+    } else {
+        report = "removed " + std::to_string(removed) + " stale neutral " +
+                 (removed == 1 ? "copy" : "copies") + " from the temp folder (kept \"" +
+                 wide_to_utf8(file) + "\", the file this loader is running from)";
+    }
+    return removed;
 }
 
 bool reexec_neutral(std::string& report) {

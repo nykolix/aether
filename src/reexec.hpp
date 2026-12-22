@@ -24,4 +24,13 @@ bool is_telltale_file_name(const std::wstring& name);
 // from the original file.
 bool reexec_neutral(std::string& report);
 
+// When this process is running from one of the neutral-named copies in the
+// temp folder, deletes the other `RuntimeBroker<N>.exe` copies left in the
+// temp folder by earlier runs (not the file this process is running from; a
+// copy that is still running refuses DeleteFileW and is skipped), so old copies
+// do not pile up there for a folder scan to find. Returns how many were
+// removed; `report` says how many (empty when this process is not running
+// from a neutral-named copy in the temp folder), and a failed delete is logged.
+std::size_t remove_stale_copies(std::string& report);
+
 }  // namespace aether
