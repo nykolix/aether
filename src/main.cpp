@@ -2,6 +2,7 @@
 #include "audit.hpp"
 #include "dashboard.hpp"
 #include "disguise.hpp"
+#include "entry.hpp"
 #include "inject.hpp"
 #include "integrity.hpp"
 #include "log.hpp"
@@ -84,10 +85,11 @@ void print_usage() {
         "  --rate <n>         cap read syscalls at n per second, sleeping briefly when\n"
         "                     the cap would be crossed (0 = no cap)\n"
         "  --driver <path>    small kernel helper driver (.sys): loaded on demand with\n"
-        "                     NtLoadDriver, opens the client inside the kernel and reads\n"
-        "                     through it (no process handle in Aether's handle table),\n"
-        "                     and stopped on exit; when it cannot be loaded or refuses,\n"
-        "                     reads fall back to the user-mode handle\n"
+        "                     NtLoadDriver, opens the client inside the kernel and reads,\n"
+        "                     queries and writes through it (no process handle in\n"
+        "                     Aether's handle table), and stopped on exit; when it cannot\n"
+        "                     be loaded or refuses, reads and writes fall back to the\n"
+        "                     user-mode handles\n"
         "  --stealth-profile <name>  stealth preset: quiet, balanced (default) or paranoid;\n"
         "                     sets decoys, pauses, burst caps, guard pause cap and the\n"
         "                     latency back-off factor together\n"
@@ -117,6 +119,8 @@ void print_usage() {
         "  --watch            re-run a --script file when it changes on disk (its\n"
         "                     modification time or size changes), in the same Lua host\n"
         "  --wait <seconds>   how long to wait for the game process (default 120)\n"
+        "  --cli              stay in the console version even with no other option\n"
+        "                     (with no arguments aether.exe opens the window app)\n"
         "  --help             this text\n"
         "\n"
         "Without --script, Lua is read from stdin, one chunk per line\n"
@@ -270,7 +274,7 @@ bool key_pressed(int key, KeyState& state) {
 
 }  // namespace
 
-int wmain(int argc, wchar_t** argv) {
+int aether::cli_main(int argc, wchar_t** argv) {
     Options options;
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view arg = argv[i];
@@ -325,6 +329,8 @@ int wmain(int argc, wchar_t** argv) {
             options.inject = true;
         } else if (arg == L"--inject-force") {
             options.inject_force = true;
+        } else if (arg == L"--cli") {
+            // The entry point already picked the console version for it.
         } else {
             LOG_ERR("unknown option %ls (try --help)", argv[i]);
             return 2;

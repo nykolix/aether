@@ -26,8 +26,8 @@ FetchContent_Declare(luau
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(luau)
 
-# Everything but the two entry points: shared by the window app (aether.exe)
-# and the console version (aether-cli.exe).
+# Everything but the entry points: shared by the single aether.exe, which is
+# both the window app and the console version (src/entry.cpp picks one).
 add_library(aether_core STATIC
   src/syscall.cpp
   src/process.cpp
@@ -57,15 +57,13 @@ target_include_directories(aether_core PUBLIC src)
 target_link_libraries(aether_core PUBLIC Luau.VM Luau.Compiler winhttp version psapi advapi32)
 target_compile_options(aether_core PRIVATE /W4 /permissive- /utf-8)
 
-# The window app: no console window, Win32 controls only.
-add_executable(aether WIN32 src/app_main.cpp)
-target_link_libraries(aether PRIVATE aether_core user32 gdi32)
+# The single aether.exe: the window app when started with no arguments (no
+# console window, Win32 controls only), the console version with arguments or
+# with --cli (it attaches to the parent's console, or opens one if there is
+# none).
+add_executable(aether WIN32 src/entry.cpp src/main.cpp src/app_main.cpp)
+target_link_libraries(aether PRIVATE aether_core user32 gdi32 shell32)
 target_compile_options(aether PRIVATE /W4 /permissive- /utf-8)
-
-# The console version, kept for the terminal dashboard and scripts from stdin.
-add_executable(aether-cli src/main.cpp)
-target_link_libraries(aether-cli PRIVATE aether_core)
-target_compile_options(aether-cli PRIVATE /W4 /permissive- /utf-8)
 
 # The in-client executor image: the Luau VM plus the small bootstrap entry,
 # manual-mapped into the client by Aether (run aether_exec_entry).

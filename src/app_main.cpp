@@ -1,9 +1,11 @@
 // The window app: Aether without a terminal. It uses Win32 controls only (no
 // console window): a status line, four buttons, a script box and an output box.
+// It is what aether.exe opens with no arguments (src/entry.cpp).
 
 #include "common.hpp"
 
 #include "disguise.hpp"
+#include "entry.hpp"
 #include "inject.hpp"
 #include "log.hpp"
 #include "lua_host.hpp"
@@ -428,9 +430,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {
-    UNREFERENCED_PARAMETER(previous);
-    UNREFERENCED_PARAMETER(command_line);
+int aether::window_main(HINSTANCE instance, int show) {
     UNREFERENCED_PARAMETER(show);
 
     // No terminal: the log lines stay in the output box, not on stdout.

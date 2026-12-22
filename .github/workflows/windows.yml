@@ -22,5 +22,4 @@ jobs:
           name: aether-windows-x64
           path: |
             build/Release/aether.exe
-            build/Release/aether-cli.exe
             build/Release/aether-exec.dll
