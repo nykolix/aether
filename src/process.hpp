@@ -133,6 +133,12 @@ public:
                              std::string_view wipe_detail) const {
         session_.set_mailbox_clears(clears, wiped, wipe_detail);
     }
+    // The helper driver's leftovers an earlier run that exited abnormally left
+    // behind and the startup cleanup stopped and removed (or why that failed);
+    // the --stealth report's driver cleanup line shows it.
+    void set_driver_cleanup(std::string_view report) const {
+        session_.set_driver_cleanup(report);
+    }
     // The live in-client activity for the dashboard: the writes the executor's
     // thread made, that thread's id, the client method calls, the loops
     // started and whether one is running, and the integrity re-applications.

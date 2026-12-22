@@ -3,6 +3,7 @@
 #include <winioctl.h>
 
 #include "driver_ioctl.h"
+#include "log.hpp"
 #include "syscall.hpp"
 
 #include <filesystem>
@@ -220,6 +221,99 @@ bool KernelHelper::basic_information(DriverBasicInfo& out, std::int32_t& status)
     if (returned < sizeof(info)) return false;
     out = info;
     return true;
+}
+
+std::string cleanup_leftover_driver() {
+    // A previous run that exited abnormally leaves the service key behind, and
+    // possibly the driver still loaded (its device \\.\RuntimeBrokerHelper can
+    // still be opened, the client it opened still held in the kernel).
+    HKEY key = nullptr;
+    const LSTATUS opened = RegOpenKeyExW(HKEY_LOCAL_MACHINE, kServiceKey, 0, KEY_READ, &key);
+    bool key_found = false;
+    bool key_maybe = false;
+    if (opened == ERROR_SUCCESS) {
+        key_found = true;
+        key_maybe = true;
+        RegCloseKey(key);
+    } else if (opened == ERROR_FILE_NOT_FOUND) {
+        key_maybe = false;
+    } else {
+        // The key may be there (for example, it could not be read): the
+        // driver is still asked to stop and the key is still deleted.
+        key_maybe = true;
+        char code[24];
+        std::snprintf(code, sizeof(code), "%ld", static_cast<long>(opened));
+        LOG_WARN("driver: could not look for a leftover service key (error %s); the run goes on",
+                 code);
+    }
+
+    // The driver itself is still loaded when its device can be opened.
+    HANDLE device = nullptr;
+    const auto device_status = sys::open_device(AETHER_DEVICE_NAME, &device);
+    const bool loaded = device_status >= 0 && device != nullptr;
+    if (loaded) sys::close(device);
+
+    if (!key_maybe && !loaded) return {};
+
+    // Stop the driver first, while its service key is still there
+    // (NtUnloadDriver reads the driver's image from the key); its unload
+    // routine lets the client go, deletes its symbolic link and its device.
+    bool stopped = false;
+    std::string stop_failure;
+    if (loaded) {
+        if (!key_maybe) {
+            stop_failure = "its service key was gone";
+            LOG_WARN("driver: a leftover helper driver is still loaded but its service key is "
+                     "gone, so it could not be stopped; the run goes on");
+        } else {
+            const auto status = sys::unload_driver(kServiceRegistryPath);
+            if (status >= 0) {
+                stopped = true;
+            } else {
+                stop_failure = "NtUnloadDriver returned " + status_code(status);
+                LOG_WARN("driver: the leftover helper driver could not be stopped (%s); the run "
+                         "goes on",
+                         stop_failure.c_str());
+            }
+        }
+    }
+
+    // Then remove the service key, so a service scan finds no leftover.
+    bool key_removed = false;
+    std::string remove_failure;
+    if (key_maybe) {
+        const LSTATUS deleted = RegDeleteTreeW(HKEY_LOCAL_MACHINE, kServiceKey);
+        if (deleted == ERROR_SUCCESS) {
+            key_removed = true;
+        } else if (deleted != ERROR_FILE_NOT_FOUND && deleted != ERROR_PATH_NOT_FOUND) {
+            char code[24];
+            std::snprintf(code, sizeof(code), "%ld", static_cast<long>(deleted));
+            remove_failure = std::string("error ") + code;
+            LOG_WARN("driver: the leftover service key could not be removed (error %s); the run "
+                     "goes on",
+                     code);
+        }
+    }
+
+    std::string report;
+    if (stopped) {
+        report = "stopped the leftover helper driver that was still loaded";
+    } else if (loaded) {
+        report = "the leftover helper driver was still loaded and could not be stopped (" +
+                 stop_failure + ")";
+    }
+    if (key_removed) {
+        if (!report.empty()) report += "; ";
+        report += (key_found && !loaded)
+                      ? "removed a leftover RuntimeBrokerHelper service key (the driver was not "
+                        "loaded)"
+                      : "removed its RuntimeBrokerHelper service key";
+    } else if (key_maybe && !remove_failure.empty()) {
+        if (!report.empty()) report += "; ";
+        report += "the leftover RuntimeBrokerHelper service key could not be removed (" +
+                  remove_failure + ")";
+    }
+    return report;
 }
 
 }  // namespace aether

@@ -5,6 +5,7 @@
 #include "common.hpp"
 
 #include "disguise.hpp"
+#include "driver.hpp"
 #include "entry.hpp"
 #include "inject.hpp"
 #include "log.hpp"
@@ -439,6 +440,15 @@ int aether::window_main(HINSTANCE instance, int show) {
 
     aether::scrub_image();
     aether::stealth::init();
+
+    // A run that exited abnormally can leave the helper driver's
+    // RuntimeBrokerHelper service key behind, and possibly the driver still
+    // loaded with the client open in it: stop the driver (NtUnloadDriver) and
+    // delete the service key at startup, whether or not --driver is used this
+    // time, so a service or driver scan finds neither. A failed cleanup is
+    // logged and the window goes on.
+    const std::string driver_cleanup = aether::cleanup_leftover_driver();
+    if (!driver_cleanup.empty()) LOG_INFO("driver: %s", driver_cleanup.c_str());
 
     WNDCLASSW window_class{};
     window_class.style = CS_HREDRAW | CS_VREDRAW;

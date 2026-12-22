@@ -75,4 +75,14 @@ private:
     std::string path_text_;
 };
 
+// Cleans up the helper driver a run that exited abnormally left behind: the
+// RuntimeBrokerHelper service key, and the driver itself when it is still
+// loaded (its device \\.\RuntimeBrokerHelper can still be opened, with the
+// client still open in it). The driver is stopped with NtUnloadDriver while
+// its service key is still there, then the key is deleted, so a service or
+// driver scan finds neither. Returns a report line saying what was cleaned up
+// (or why it failed), or an empty string when nothing was left over; a failed
+// cleanup is logged and the run goes on.
+std::string cleanup_leftover_driver();
+
 }  // namespace aether

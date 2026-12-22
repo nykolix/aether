@@ -2,6 +2,7 @@
 #include "audit.hpp"
 #include "dashboard.hpp"
 #include "disguise.hpp"
+#include "driver.hpp"
 #include "entry.hpp"
 #include "inject.hpp"
 #include "integrity.hpp"
@@ -359,6 +360,15 @@ int aether::cli_main(int argc, wchar_t** argv) {
     if (!reexec_report.empty()) {
         LOG_WARN("reexec: %s", reexec_report.c_str());
     }
+    // A run that exited abnormally can leave the helper driver's
+    // RuntimeBrokerHelper service key behind, and possibly the driver still
+    // loaded with the client open in it: at startup, before anything else,
+    // stop the driver (NtUnloadDriver) and delete the service key, whether or
+    // not --driver is given this time, so a service or driver scan finds
+    // neither. The report says what was cleaned up, and a failed cleanup is
+    // logged and the run goes on.
+    const std::string driver_cleanup = aether::cleanup_leftover_driver();
+    if (!driver_cleanup.empty()) LOG_INFO("driver: %s", driver_cleanup.c_str());
     // A loader started from a neutral-named copy removes the other stale
     // copies left in the temp folder; the reexec report says how many were
     // removed (a failed delete is logged).
@@ -377,6 +387,7 @@ int aether::cli_main(int argc, wchar_t** argv) {
 
     // 1. Wait for the game and attach with the smallest useful access mask.
     aether::Process process;
+    process.set_driver_cleanup(driver_cleanup);
     // The stealth preset tunes the decoys, pauses, burst caps, guard pause cap
     // and the latency back-off factor together (balanced when not given).
     aether::StealthProfile profile;

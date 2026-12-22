@@ -257,7 +257,16 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   service key. When registry access, the load or the open fails, it reports why
   and the session falls back to the user-mode handle. The driver itself is
   `driver/aether_driver.c` (built with the Windows Driver Kit), and the requests
-  and IOCTL codes are shared in `src/driver_ioctl.h`.
+  and IOCTL codes are shared in `src/driver_ioctl.h`. At startup, before
+  anything else, `cleanup_leftover_driver` looks for the `RuntimeBrokerHelper`
+  service key and the driver's device (`\\.\RuntimeBrokerHelper`) a run that
+  exited abnormally left behind: it stops the still-loaded driver with
+  `NtUnloadDriver` (its unload routine lets the client go and deletes its
+  symbolic link and device) while the key is still there, then deletes the key,
+  whether or not `--driver` is given this time, so a service or driver scan
+  finds neither; the startup log and the `--stealth` report's `driver cleanup`
+  line say what was cleaned up, and a failed cleanup is logged and the run goes
+  on.
 - `src/scrub.cpp` - the loader's own telltale strings ("aether", "executor" and the
   guard names): the words are kept XORed in a small table, and at startup every
   whole literal of them in the loader's own image is XORed in place with a runtime
@@ -590,6 +599,19 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     page's protection or free the pages (the restored stub, the integrity
     re-apply and restore, `NtFreeVirtualMemory`) still use a real write
     handle opened for them, even with the driver.
+    A run that exits abnormally (killed, or a crash) leaves the service key in
+    the registry, and usually the driver still loaded with the client open in
+    it, until it is cleaned up: at startup, before anything else, Aether looks
+    for the key and the device, asks the loaded driver to stop with
+    `NtUnloadDriver` and deletes the key (whether or not `--driver` is given
+    this time); the startup log and the `--stealth` report's `driver cleanup`
+    line say what was cleaned up, and a failed cleanup (no administrator
+    rights, or a driver that does not stop) is logged and the run goes on with
+    the leftover still there. The cleanup itself is a registry read, a device
+    open, `NtUnloadDriver` and a registry delete before the loader does
+    anything else, so a scan taken earlier still sees the leftovers, and a
+    driver that is still loaded when the key was deleted (the stop failed)
+    cannot be stopped by the next run either.
 25. **The re-check runs when the report is printed, not after it.** The
     self-check is run a second time inside the report, after the burst handle is
     closed and the run's reads and scripts are done, and its result is shown
@@ -607,7 +629,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     first clicked and keeps that attachment until the window closes; it does
     not inject, run the dashboard or the tree browser, or use the flags. It
     writes no log file unless a previous `runtime.offsets` exists, leaves the
-    temp copies and the driver alone, and the script it runs is bounded to 30
+    temp copies alone and only stops and removes a leftover helper driver at
+    startup, and the script it runs is bounded to 30
     seconds of `task.wait` tasks. With arguments (or with `--cli` alone) the
     same `aether.exe` is the console version: it attaches to the parent's
     console (or opens a console window when it has arguments and no parent
@@ -1154,7 +1177,14 @@ write handle. On exit the driver is asked to let the client go, the device is
 closed, the driver is stopped with `NtUnloadDriver` and the service key is
 removed. When the driver cannot be loaded, the reason is logged and reads and
 writes fall back to the user-mode handles; the `--stealth` report's `read path`
-line says which path read and wrote the client. The driver source is
+line says which path read and wrote the client. At startup, before anything
+else, Aether also looks for a helper driver a run that exited abnormally left
+behind (the `RuntimeBrokerHelper` service key and the driver's device
+`\\.\RuntimeBrokerHelper`): it stops the still-loaded driver with
+`NtUnloadDriver` and deletes the key, whether or not `--driver` is given this
+time; the startup log and the `--stealth` report's `driver cleanup` line say
+what was cleaned up, and a failed cleanup is logged and the run goes on. The
+driver source is
 `driver/aether_driver.c`; build it with the Windows Driver Kit.
 
 `--log <path>` appends every log line and script print to that text file as well
@@ -1224,6 +1254,13 @@ the loader's pid)` when `--driver` loaded (with `F writes through the
 user-mode handle after a driver write failed` added when a driver write fell
 back), the user-mode handle with the reason when `--driver` was given but
 could not be loaded, or `user-mode handle (no --driver; ...)`.
+The `driver cleanup` line says what a leftover helper driver from a run that
+exited abnormally left behind and the startup cleanup stopped and removed
+(`stopped the leftover helper driver that was still loaded; removed its
+RuntimeBrokerHelper service key`, or that a leftover `RuntimeBrokerHelper`
+service key was removed with the driver not loaded, or why the cleanup
+failed), or `none (no leftover RuntimeBrokerHelper service key or loaded
+helper driver was found at startup)`.
 The `mask mix` line shows how many bursts opened with each access mask. It also shows 0 user-mode API calls on the loader path: process discovery,
 the module list, the image path and the version are read with direct syscalls
 (`NtQuerySystemInformation`, PEB reads, `NtOpenFile` / `NtReadFile`), with no
@@ -1302,7 +1339,7 @@ src/
   tree.*         instance tree browser state: rows, selection, details
   disguise.*     loader disguise: titles + own PEB image path and command line
   reexec.*       neutral-named copy: copy self, start it with the same args, exit
-  driver.*       kernel helper driver: service, NtLoadDriver, device IOCTLs, reads, writes
+  driver.*       kernel helper driver: service, NtLoadDriver, device IOCTLs, reads, writes, startup cleanup
   driver_ioctl.h shared requests and IOCTL codes (user mode + driver)
   guard_watch.*  guard activity watch: guard threads' CPU time/state + guard driver
   markers.*      anti-tamper marker scan: guard strings, names and byte patterns

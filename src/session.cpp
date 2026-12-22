@@ -412,6 +412,10 @@ void StealthSession::set_mailbox_clears(std::uint64_t clears, bool wiped,
     mailbox_wipe_detail_.assign(wipe_detail.data(), wipe_detail.size());
 }
 
+void StealthSession::set_driver_cleanup(std::string_view report) {
+    driver_cleanup_.assign(report.data(), report.size());
+}
+
 void StealthSession::collect_decoy_regions() {
     decoy_regions_.clear();
 
@@ -819,6 +823,11 @@ void StealthSession::print_report() {
         report_print("  read path             : user-mode handle (no --driver; the client's handle "
                      "is open only during bursts, and writes go through a write handle)\n");
     }
+    report_print("  driver cleanup        : %s\n",
+                 driver_cleanup_.empty()
+                     ? "none (no leftover RuntimeBrokerHelper service key or loaded helper "
+                       "driver was found at startup)"
+                     : driver_cleanup_.c_str());
     report_print("  handle rights        : %s (0x%X)\n", mask_text(mask).c_str(), mask);
     if (s.query_escalated) {
         report_print(
