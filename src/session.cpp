@@ -1010,8 +1010,8 @@ void StealthSession::print_report() {
     report_print("  anti-tamper markers : %s\n",
                 markers_report_.empty() ? "unknown (not scanned)" : markers_report_.c_str());
     report_print("  scrubbed strings     : %zu narrow literals and %zu wide literals XORed in the "
-                "loader's own image\n",
-                scrubbed_count(), scrubbed_wide_count());
+                "loader's own image; %zu heap hits XORed in the loader's own heaps\n",
+                scrubbed_count(), scrubbed_wide_count(), scrubbed_heap_count());
     report_print("  self-check           : at startup: %s; at the report: %s\n",
                 self_check_.empty() ? "unknown (not run)" : self_check_.c_str(),
                 self_check_summary(recheck).c_str());

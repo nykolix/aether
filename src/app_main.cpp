@@ -1604,6 +1604,12 @@ int aether::window_main(HINSTANCE instance, int show) {
     if (g_window == nullptr) return 1;
     layout(g_window);
     aether::apply_disguise();
+    // The loader's heaps keep the old command line, log lines and startup
+    // buffers: after the disguise and the startup lines, walk them (as the
+    // self-check does) and overwrite every whole telltale word in the busy
+    // blocks with the runtime XOR; a heap that cannot be walked is logged and
+    // the window goes on.
+    aether::scrub_heap();
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

@@ -1,6 +1,9 @@
 #include "scrub.hpp"
 
+#include "log.hpp"
 #include "stealth.hpp"
+
+#include <malloc.h>
 
 namespace aether {
 namespace {
@@ -21,6 +24,7 @@ constexpr unsigned char kWords[kWordCount][kMaxWord + 1] = {
 
 std::size_t g_scrubbed = 0;
 std::size_t g_scrubbed_wide = 0;
+std::size_t g_scrubbed_heap = 0;
 
 std::string word_text(std::size_t index) {
     if (index >= kWordCount) return {};
@@ -105,6 +109,61 @@ std::size_t scrub_wide_range(unsigned char* base, std::size_t length, unsigned c
     return scrubbed;
 }
 
+// The telltale words prepared for the heap walk: the narrow bytes and the wide
+// (UTF-16LE) bytes in fixed arrays, so the walk allocates nothing on the heap
+// it is walking.
+struct HeapWords {
+    char narrow[kWordCount][kMaxWord + 1] = {};
+    std::size_t narrow_size[kWordCount] = {};
+    unsigned char wide[kWordCount][(kMaxWord + 1) * 2] = {};
+    std::size_t wide_size[kWordCount] = {};
+};
+
+void prepare_heap_words(HeapWords& words) {
+    for (std::size_t w = 0; w < kWordCount; ++w) {
+        const std::string text = word_text(w);
+        const std::size_t size = (std::min)(text.size(), kMaxWord);
+        words.narrow_size[w] = size;
+        for (std::size_t i = 0; i < size; ++i) words.narrow[w][i] = text[i];
+        words.wide_size[w] = size * 2;
+        for (std::size_t i = 0; i < size; ++i) {
+            words.wide[w][i * 2] = static_cast<unsigned char>(text[i]);
+            words.wide[w][i * 2 + 1] = 0;
+        }
+    }
+}
+
+// Overwrites every occurrence of a telltale word in a busy heap block with
+// `key`, the same runtime XOR the image scrub uses: the narrow word and its
+// wide (UTF-16LE) form. `hits` counts what was scrubbed.
+void scrub_heap_block(unsigned char* data, std::size_t size, const HeapWords& words,
+                      unsigned char key, std::size_t& hits) {
+    for (std::size_t w = 0; w < kWordCount; ++w) {
+        const std::size_t length = words.narrow_size[w];
+        if (length == 0 || length > size) continue;
+        for (std::size_t i = 0; i + length <= size; ++i) {
+            if (std::memcmp(data + i, words.narrow[w], length) != 0) continue;
+            for (std::size_t j = 0; j < length; ++j) {
+                data[i + j] = static_cast<unsigned char>(data[i + j]) ^ key;
+            }
+            ++hits;
+            i += length - 1;
+        }
+    }
+    for (std::size_t w = 0; w < kWordCount; ++w) {
+        const std::size_t length = words.wide_size[w];
+        if (length == 0 || length > size) continue;
+        for (std::size_t i = 0; i + length <= size; ++i) {
+            if (std::memcmp(data + i, words.wide[w], length) != 0) continue;
+            for (std::size_t j = 0; j < length; ++j) {
+                data[i + j] = static_cast<unsigned char>(data[i + j]) ^ key;
+            }
+            ++hits;
+            i += length - 1;
+        }
+    }
+}
+
 }  // namespace
 
 std::string unscrub(std::string_view text) {
@@ -177,6 +236,60 @@ std::size_t scrub_image() {
     g_scrubbed = scrubbed;
     g_scrubbed_wide = scrubbed_wide;
     return scrubbed + scrubbed_wide;
+}
+
+std::size_t scrub_heap() {
+    g_scrubbed_heap = 0;
+    HeapWords words;
+    prepare_heap_words(words);
+    const unsigned char key = runtime_key();
+
+    // The loader's heap: the old command line, log lines, stdio and report
+    // buffers live on the process heap and the C runtime's own heap.
+    const HANDLE process_heap = GetProcessHeap();
+    const HANDLE crt_heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+    const HANDLE heaps[2] = {process_heap, crt_heap};
+    constexpr std::size_t kMaxHeapBytes = 64u * 1024u * 1024u;
+
+    bool walked = false;
+    std::size_t hits = 0;
+    for (int i = 0; i < 2; ++i) {
+        const HANDLE heap = heaps[i];
+        if (heap == nullptr) continue;
+        if (i == 1 && heap == heaps[0]) continue;  // the same heap twice
+        if (!HeapLock(heap)) {
+            LOG_WARN("heap: a loader heap could not be locked; its strings were not scrubbed");
+            continue;
+        }
+        std::size_t scanned = 0;
+        SetLastError(ERROR_SUCCESS);
+        PROCESS_HEAP_ENTRY entry{};
+        BOOL ok = HeapWalk(heap, &entry);
+        if (ok != FALSE) walked = true;
+        while (ok != FALSE && scanned < kMaxHeapBytes) {
+            if ((entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0 && entry.lpData != nullptr &&
+                entry.cbData > 0) {
+                const std::size_t room = kMaxHeapBytes - scanned;
+                const std::size_t take = (std::min)(static_cast<std::size_t>(entry.cbData), room);
+                scrub_heap_block(static_cast<unsigned char*>(entry.lpData), take, words, key,
+                                 hits);
+                scanned += take;
+            }
+            ok = HeapWalk(heap, &entry);
+        }
+        if (GetLastError() == ERROR_NO_MORE_ITEMS) walked = true;
+        HeapUnlock(heap);
+    }
+    g_scrubbed_heap = hits;
+    if (!walked) {
+        LOG_WARN("heap: the loader's heaps could not be walked; the heap strings were not "
+                 "scrubbed");
+    }
+    return hits;
+}
+
+std::size_t scrubbed_heap_count() {
+    return g_scrubbed_heap;
 }
 
 std::size_t scrubbed_count() {

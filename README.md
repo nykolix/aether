@@ -289,7 +289,15 @@ in its own copy of Luau, the Lua dialect Roblox uses.
   words are scrubbed too: a wide literal that contains one of the words is XORed
   in place as a whole (from the wide NUL before it to the wide NUL after it), and
   the uses that hold such a literal (`aether-exec.dll`, the legacy
-  `aether.offsets`) decode it with `unscrub_wide`.
+  `aether.offsets`) decode it with `unscrub_wide`. At startup, after the disguise
+  and the startup lines are printed, `scrub_heap` walks the loader's own heaps
+  (the process heap and the C runtime's heap, the same `HeapLock` / `HeapWalk`
+  walk the self-check uses) and overwrites every occurrence of the words in the
+  busy blocks - the narrow word and its wide (UTF-16LE) form, up to 64 MiB of
+  busy blocks - with the same runtime XOR, so the old command line, log lines
+  and startup buffers kept in the heap do not show them; the `--stealth` report's
+  `scrubbed strings` line adds how many heap hits were scrubbed, and a heap that
+  cannot be walked is logged and the run goes on.
 - `src/self_check.cpp` - the loader's own self-check, the reverse of the
   `--stealth` report: reads its own PEB image path and command line (and the
   console title), walks its own module list and lists names that contain a
@@ -510,7 +518,8 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     the working set pages the loader's own memory out; touching it again faults the
     pages back in, and the working set size read back right after a trim is not a
     steady average. It compacts the loader's own heap, not the client's.
-17. **String scrubbing only hides whole literals in memory.** The scrubbing XORs
+17. **String scrubbing only hides literals in the image and the heaps it walks.**
+    The image scrubbing XORs
     exact literals ("aether", "executor", the guard names) in the loader's image,
     not the file on disk, and not the same words inside longer narrow strings
     (the usage text and the report lines still contain them, so a substring scan
@@ -522,6 +531,19 @@ in its own copy of Luau, the Lua dialect Roblox uses.
     a wide literal with another case is not touched (the user agent and the
     window class are neutral names now), and the decoded copy exists on the
     heap for the moment it is used.
+    The heap scrubbing runs once at startup, after the disguise and the startup
+    self-check: it walks the process heap and the C runtime's heap (the same
+    walk, up to 64 MiB of busy blocks) and XORs every occurrence of the words
+    in the busy blocks, narrow and wide, including inside longer strings (the
+    old command line, argument strings and log lines kept in the heap), so the
+    same words there are no longer plain text. It does not touch heap headers
+    or free blocks, it scrambles those heap bytes rather than replacing them
+    with neutral text (a heap string the loader still uses later reads
+    scrambled), it does not touch strings created afterwards (later log lines,
+    report strings, or the file on disk), and it runs under the heap lock; a
+    heap that cannot be locked or walked is logged and the run goes on. The
+    self-check runs before the scrub at startup and after it when the report is
+    printed, so the report-time heap hits show what the scrub left.
 18. **The self-check is only what it reads.** It reports the loader's window title,
     PEB image path and command line, its module count and any module names
     containing a telltale word, its committed RWX pages, and the telltale strings
@@ -1331,7 +1353,8 @@ out as committed and accessible. The `anti-tamper markers` line lists the marker
 found in the client's module (with their RVAs) and how many were looked for, or
 `unknown (...)` when the module could not be scanned. The `scrubbed strings` line
 shows how many narrow literals and how many wide (UTF-16LE) literals of the
-loader's own were XORed in its image. The
+loader's own were XORed in its image, and how many heap hits were XORed in the
+loader's own heaps at startup. The
 `self-check` line is the reverse view, twice: `at startup: ...; at the report:
 ...`, what a scan of the loader's own process would see when the loader starts
 and what it would see when the report is printed (after the run's reads are

@@ -412,6 +412,14 @@ int aether::cli_main(int argc, wchar_t** argv) {
     if (!self_check.known) {
         LOG_WARN("self-check: %s", aether::self_check_summary(self_check).c_str());
     }
+    // The loader's heaps keep the old command line, log lines and startup
+    // buffers: after the disguise and the startup lines are printed, walk the
+    // process heap and the C runtime's heap (the same walk the self-check
+    // uses) and overwrite every whole telltale word in the busy blocks with
+    // the runtime XOR, so a heap string scan finds none. The --stealth report
+    // counts the heap hits scrubbed, and a heap that cannot be walked is
+    // logged and the run goes on.
+    aether::scrub_heap();
     aether::InjectedPayload payload;
     aether::AuditFacts audit_facts;  // sampled before the payload is removed
     aether::Dashboard dashboard;
